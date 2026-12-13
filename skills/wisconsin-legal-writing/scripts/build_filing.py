@@ -156,6 +156,7 @@ Appellate briefs and letters are not supported by this caption builder.
 """
 
 import argparse
+import difflib
 from datetime import date
 import io
 import itertools
@@ -406,9 +407,13 @@ def build_body(doc, blocks, size, spacing):
         elif kind == "answer":                   # discovery answer, tab-indented
             p = _para(doc, align=WD_ALIGN_PARAGRAPH.JUSTIFY, line_spacing=spacing,
                       first_line_indent=DESIGNATION_INDENT)
-            label, _, rest = text.partition(":")
-            _style_run(p.add_run(label + ":"), size=size, bold=True)
-            _emit(p, rest, size=size)
+            label, colon, rest = text.partition(":")
+            if colon:
+                _style_run(p.add_run(label + ":"), size=size, bold=True)
+                _emit(p, rest, size=size)
+            else:
+                # No label to set in bold. Print the supplied words as they are; adding a colon changed them.
+                _emit(p, text, size=size)
 
         elif kind == "ordered":                  # proposed order item
             p = _para(doc, align=WD_ALIGN_PARAGRAPH.JUSTIFY, line_spacing=spacing,
@@ -576,6 +581,62 @@ def district_for(county):
 
 
 REQUIRED_TOP = ("county", "case_no", "title", "first_party", "second_party")
+
+# Every key the builder reads. A key outside these lists used to be ignored without a word, so a
+# mistyped "text" dropped a paragraph and a mistyped "unsigned" printed the electronic signature
+# line. "branch" is accepted and ignored, as build_caption explains. "metadata" is the one free-form
+# holder: the builder never prints it, and the placeholder and protected-number screens still read it.
+_TOP_KEYS = ("county", "court", "case_no", "title", "first_party", "second_party", "body", "signature",
+             "document_type", "motion", "declaration", "proposed_order", "signature_in_body", "appellate",
+             "font", "bold_court_line", "line_spacing", "stamp_clearance", "branch", "metadata")
+_PARTY_KEYS = ("name", "designation")
+_BLOCK_KEYS = ("type", "text")
+_SIGNATURE_KEYS = {
+    "pro_se": ("style", "unsigned", "date", "name", "role", "address", "phone", "email"),
+    "attorney": ("style", "unsigned", "date", "year", "indent", "firm", "dba", "name", "bar_no", "for_party",
+                 "address", "city_state_zip", "phone", "email"),
+}
+_KEY_HINTS = {
+    ("the spec", "unsigned"): "\"unsigned\" belongs inside the signature object.",
+    ("signature (pro_se style)", "city_state_zip"): "A pro_se block prints one \"address\" line; put the city, state "
+                                                    "and ZIP in it.",
+}
+
+
+def _unknown_keys(found, known, where):
+    """Refuse a key the builder would otherwise ignore. The key is named; its value is never printed."""
+    unknown = [key for key in found if key not in known]
+    if not unknown:
+        return
+    notes = []
+    for key in unknown:
+        hint = _KEY_HINTS.get((where, key))
+        close = difflib.get_close_matches(key.strip().casefold(), known, n=1)
+        if hint:
+            notes.append(hint)
+        elif close:
+            notes.append(f"Did you mean \"{close[0]}\" in place of {_redact(repr(key))}?")
+    raise ValueError(f"{where} has unknown key(s): " + ", ".join(_redact(repr(key)) for key in unknown)
+                     + ". Known keys: " + ", ".join(known) + ". " + " ".join(notes + [
+                         "An unknown key is refused because ignoring it can drop text or change the signature line."]))
+
+
+def _no_repeated_keys(pairs):
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"the spec repeats the key {_redact(repr(key))} inside one object. JSON keeps only the last "
+                             "of two values, so one of them would be lost without notice. Keep one.")
+        found[key] = value
+    return found
+
+
+def load_spec(path):
+    """Read a spec file. A key repeated inside one object is refused at any depth."""
+    with open(path, encoding="utf-8-sig") as handle:
+        return json.load(handle, object_pairs_hook=_no_repeated_keys)
+
+
 _PLACEHOLDER = re.compile(
     r"\[[^\]\n]+\]|_{2,}|<[^<>\r\n]+>|\{[^{}\r\n]+\}|"
     r"\b(?:TBD|TBA|TK)\b|(?P<x_run>\bX{2,}\b)",
@@ -697,7 +758,7 @@ def _protected(spec):
 _TITLE_QUALIFIER = (r"(?:verified|amended|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th)|"
                     r"supplemental|class\s+action|third[- ]party|corrected|restated|proposed|consolidated)")
 _COMPLAINT_TITLE = re.compile(r"^\W*(?:" + _TITLE_QUALIFIER + r"\s+)*(?:summons|complaint)\b", re.IGNORECASE)
-_POSSESSIVE = re.compile(r"(?:'s|s'|\u2019s|s\u2019)$")
+_POSSESSIVE = re.compile(r"(?:'s|s'|\u2019s|s\u2019)$", re.IGNORECASE)
 _DOCUMENT_WORD = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|notice|order|memorandum|declaration|"
                             r"affidavit|objection|stipulation|to|in|of|for|and)$", re.IGNORECASE)
 
@@ -763,10 +824,21 @@ def _opens_after_parties(title, pattern, parties):
     return False
 
 
+# Names with a meaning to the builder or printed by --doctypes. Any other document_type string stays
+# allowed: a notice, a response or a stipulation is told apart from a motion that way.
+_NAMED_TYPES = ("motion", "brief", "discovery", "affidavit", "declaration", "proposed_order", "letter",
+                "appellate_brief")
+
+
+def _folded_type(spec):
+    typed = spec.get("document_type")
+    return typed.strip().casefold() if isinstance(typed, str) else None
+
+
 def _is_complaint_or_summons(spec):
     """The recognizer merged in pull request 37, unchanged, or the party-aware one. Either refuses."""
     title = spec.get("title") if isinstance(spec.get("title"), str) else ""
-    return (spec.get("document_type") in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE)
+    return (_folded_type(spec) in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE)
             or _opens_after_parties(title, _COMPLAINT_TITLE, _parties(spec)))
 
 
@@ -1081,6 +1153,7 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
     """Validate supported structure; this is not a legal or filing certification."""
     if not isinstance(spec, dict):
         raise ValueError("spec must be a JSON object")
+    _unknown_keys(spec, _TOP_KEYS, "the spec")
     for key in ("appellate", "proposed_order", "stamp_clearance", "bold_court_line", "signature_in_body"):
         if key in spec and not isinstance(spec[key], bool):
             raise ValueError(f"{key} must be true or false")
@@ -1100,10 +1173,12 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
     body = spec.get("body")
     if not isinstance(body, list) or not body:
         raise ValueError("body must be a non-empty list of blocks")
-    for block in body:
+    for index, block in enumerate(body):
         if not isinstance(block, dict) or not isinstance(block.get("text", ""), str):
             raise ValueError("each body block must be an object with string text")
-        if block.get("type", "p") not in {"p", "h1", "h2", "h3", "num", "quote", "answer", "ordered", "blank"}:
+        _unknown_keys(block, _BLOCK_KEYS, f"body[{index}]")
+        kind = block.get("type", "p")
+        if kind not in {"p", "h1", "h2", "h3", "num", "quote", "answer", "ordered", "blank"}:
             raise ValueError(f"unknown block type: {block.get('type')!r}")
     if not protected_info_reviewed:
         protected = list(_protected(spec))
@@ -1126,6 +1201,9 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             raise ValueError(f"{key} must be a non-empty string")
     if spec.get("document_type") is not None and (not isinstance(spec["document_type"], str) or not spec["document_type"].strip()):
         raise ValueError("document_type must be a non-empty string, or be left out")
+    for side in ("first_party", "second_party"):
+        if isinstance(spec.get(side), dict):
+            _unknown_keys(spec[side], _PARTY_KEYS, side)
 
     if _is_complaint_or_summons(spec):
         raise ValueError(
@@ -1137,6 +1215,24 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             "and the names and addresses of the parties. The builder prints the first party on each side and no "
             "classification, which s. 802.04(1) allows only in pleadings other than the complaint. Prepare the complaint "
             "and summons from the court's forms or by hand.")
+
+    typed, folded = spec.get("document_type"), _folded_type(spec)
+    if folded in _NAMED_TYPES and typed != folded:
+        raise ValueError(f"document_type must be written exactly as \"{folded}\", in lower case with no spaces around it")
+    if folded == "proposed_order" and spec.get("proposed_order") is not True:
+        raise ValueError(
+            "document_type is \"proposed_order\" but \"proposed_order\" is not true, so this would be built as a party's "
+            "document with a party signature block. The order layout (the larger clearance at the top of page 1 and "
+            "no party signature) is selected by \"proposed_order\": true with \"signature\": null. Set them, or change "
+            "document_type.")
+    if folded == "letter":
+        raise ValueError(
+            "document_type is \"letter\", but this builder prints a circuit court caption on everything it builds and a "
+            "letter takes none. Start from assets/09-letter-to-court.docx and see references/letters.md.")
+    if folded == "appellate_brief":
+        raise ValueError(
+            "document_type is \"appellate_brief\", but this builder produces CIRCUIT COURT filings only. Start from "
+            "assets/10-appellate-brief.docx and see references/appellate.md.")
 
     if district_for(spec["county"]) is None:
         # A placeholder county is tolerated only in a draft; a final build always needs a listed county.
@@ -1158,6 +1254,17 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
 
     _declaration_blocks(spec, draft=draft)
     _check_motion(spec, draft=draft)
+
+    # After the declaration check, so that reserved closing wording in a block that would not print
+    # is still refused in the declaration's own words.
+    for index, block in enumerate(body):
+        kind = block.get("type", "p")
+        if kind == "blank" and block.get("text", "").strip():
+            raise ValueError(f"body[{index}] is a blank block, which prints an empty line, but it carries text that "
+                             "would not be printed. Change its type to \"p\" or remove the text.")
+        if kind != "blank" and not block.get("text", "").strip():
+            raise ValueError(f"body[{index}] is a {kind} block with no text. Give it a \"text\" value, or use "
+                             "{\"type\": \"blank\"} for an empty line.")
 
     if spec.get("appellate"):
         raise ValueError(
@@ -1186,6 +1293,8 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             "see Wis. Stat. s. 802.05(1), including its correction provision.")
     if not isinstance(sig, dict):
         raise ValueError("signature must be an object")
+    if isinstance(sig.get("style", "pro_se"), str) and sig.get("style", "pro_se") in _SIGNATURE_KEYS:
+        _unknown_keys(sig, _SIGNATURE_KEYS[sig.get("style", "pro_se")], f"signature ({sig.get('style', 'pro_se')} style)")
     for key in ("style", "name", "role", "firm", "dba", "bar_no", "for_party", "address", "city_state_zip", "phone", "email", "date"):
         if sig.get(key) is not None and not isinstance(sig[key], str):
             raise ValueError(f"signature.{key} must be a string")
@@ -1344,7 +1453,7 @@ def main():
     # A path or name outside the console code page must not turn finished work into a failure.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    ap = argparse.ArgumentParser(description=__doc__,
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("spec", nargs="?", help="path to the JSON spec")
     ap.add_argument("-o", "--out", help="explicit output .docx path")
@@ -1381,8 +1490,7 @@ def main():
         ap.error("--out is required; choose a new output .docx path")
 
     try:
-        with open(args.spec, encoding="utf-8-sig") as fh:
-            spec = json.load(fh)
+        spec = load_spec(args.spec)
         print(build(spec, args.out, draft=args.draft, overwrite=args.overwrite,
                     protected_info_reviewed=args.protected_info_reviewed))
         print("Created for review; source verification and rendered layout QA remain required.", file=sys.stderr)

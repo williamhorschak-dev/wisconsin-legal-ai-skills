@@ -36,3 +36,35 @@ examples, not assumptions about the user. Use the actual signer and role; see
 
 All 14 files are starting templates with visible placeholders. Resolve every applicable
 placeholder, verify current requirements, and inspect the rendered final document.
+
+## Keys the builder accepts
+
+The builder stops, in a draft build as well as a final one, when a spec has a key it does not
+know, and it names the key. It used to ignore such a key, so a mistyped `text` dropped a
+paragraph and a mistyped `unsigned` printed the electronic signature line. It also stops when
+one object repeats a key, because JSON keeps only the last of the two values.
+
+| Where | Keys |
+|---|---|
+| The spec | `county`, `court`, `case_no`, `title`, `first_party`, `second_party`, `body`, `signature`, `document_type`, `motion`, `declaration`, `proposed_order`, `signature_in_body`, `appellate`, `font`, `bold_court_line`, `line_spacing`, `stamp_clearance`, `branch` (accepted and ignored), `metadata` |
+| `first_party`, `second_party` | `name`, `designation` |
+| A body block | `type`, `text` |
+| `signature`, `pro_se` style | `style`, `unsigned`, `date`, `name`, `role`, `address`, `phone`, `email` |
+| `signature`, `attorney` style | `style`, `unsigned`, `date`, `year`, `indent`, `firm`, `dba`, `name`, `bar_no`, `for_party`, `address`, `city_state_zip`, `phone`, `email` |
+| `motion` | `movers`, `qualifier`, `relief`, `with_notice` |
+| `declaration` | `use`, `purpose`, `signed_on`, `location`, `state_or_country`, `body_reviewed`, `not_closings` |
+
+`metadata` is the one place for notes of your own. The builder never prints it, and the
+placeholder and protected-number screens still read it.
+
+A body block other than `blank` needs `text`; a `blank` block prints an empty line and takes
+none. An `answer` block sets a leading `LABEL:` in bold and otherwise prints the text as given.
+
+`document_type` may be any name that tells the builder what the document is, such as
+`"notice"`. Three names that `--doctypes` lists do not select a layout by themselves:
+`"proposed_order"` is refused unless `"proposed_order": true` is also set, and `"letter"` and
+`"appellate_brief"` are refused because the builder prints a circuit court caption on everything
+it builds. Write the names in lower case.
+
+Options are read in full only: `--overwrite`, `--draft` and `--protected-info-reviewed` are not
+accepted in a shortened form.
