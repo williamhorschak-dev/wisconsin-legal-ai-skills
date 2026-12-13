@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Generate JSON-backed templates into an explicit directory."""
 import argparse
-import json
 from pathlib import Path
 import sys
 
-from build_filing import build
+from build_filing import build, load_spec
 
 
 def main():
     # A path or name outside the console code page must not turn finished work into a failure.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
@@ -24,7 +23,7 @@ def main():
             parser.error(f"refusing to overwrite {target}; choose a fresh directory or --overwrite")
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for source, target in zip(specs, targets):
-        build(json.loads(source.read_text(encoding="utf-8-sig")), target,
+        build(load_spec(source), target,
               draft=True, overwrite=args.overwrite)
         print(target)
 
