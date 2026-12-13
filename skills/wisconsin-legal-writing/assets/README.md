@@ -8,7 +8,10 @@ For JSON-backed templates, edit the spec and build into a new directory with
 `python scripts/make_templates.py --out-dir <scratch-directory>`, then render and review
 before replacing bundled assets. Existing outputs need an explicit `--overwrite`. Every
 document is built aside first: if one spec is refused, the message names its file and nothing
-is written to the directory.
+is written to the directory. Writing is then per file, not all or nothing. Each replacement is
+finished beside its target and moved over it, so a failed write leaves that target as it was;
+the message names the files already written, and the directory may then hold a mix of new and
+earlier files.
 
 | File | Use |
 |---|---|
@@ -62,9 +65,11 @@ placeholder and protected-number screens still read it.
 
 A body block other than `blank` needs `text`; a `blank` block prints an empty line and takes
 none. A final build needs at least one block with text; a draft may hold only blank blocks.
-An `answer` block sets a leading label in bold when the text opens with `LABEL:` followed by
-a space, and otherwise prints the text as given, so the colon in a time such as 8:30 is not
-read as a label.
+An `answer` block sets the words before a first colon in bold when a space or the end of the
+text follows that colon, and otherwise prints the text as given, so the colon in a time such
+as 8:30 is not read as a label. A sentence such as "Two names were given: June and Joan." is
+still set in bold up to its colon. These checks look for text in a block, not for text a
+reader can see: a block holding only an invisible character counts as text.
 
 `document_type` may be any name that tells the builder what the document is, such as
 `"notice"`. The names that `--doctypes` lists do not select a layout by themselves, and the
@@ -75,37 +80,73 @@ builder refuses a spec whose declared type and layout disagree:
 - `"letter"` and `"appellate_brief"` are refused, because the builder prints a circuit court
   caption on everything it builds.
 - A listed name in another spelling, such as `"Motion"`, `"proposed order"` or
-  `"appellate-brief"`, is refused with the spelling to use.
+  `"appellate-brief"` with any kind of hyphen, is refused with the spelling to use.
 
-A signature supplied with a proposed order is not printed, but its keys are still checked.
+A signature supplied with a proposed order is not printed. If it is given it must still be an
+object with a known style and known keys; its contact fields are not required. Use
+`"signature": null` for an order.
 The builder does not catch every way of misnaming a type; read the built document.
 
 ## What the title checks recognise
 
 The complaint, summons, motion and declaration checks read the opening of the title: the
-document word itself, or a party's possessive followed by it, in lower case or capitals. Every
-possessive among the first six words is tried, so `Baker's Dozen LLC's Complaint` is recognised.
+document word itself, or a name in the possessive followed by it, in lower case or capitals.
+These checks run on the title. A `motion` or `declaration` object, or `document_type` set to
+`"motion"`, `"declaration"`, `"complaint"` or `"summons"`, brings the same checks whatever the
+title says.
 
-One limit is deliberate. A name that contains "of" or "and" is followed only when it is the
-`name` of `first_party` or `second_party`, alone or after the designation:
+The words before the possessive are read as a name. A possessive inside the name, or a status
+word in front of it, does not end the reading: `Baker's Dozen LLC's Complaint`,
+`Plaintiff's Counsel's Motion to Withdraw` and `CONFIDENTIAL: Plaintiff's Complaint` are all
+recognised. A document word such as `Answer`, `Brief`, `Notice`, `of`, `to` or `and` ends it.
 
-| Title | Party in the caption | Recognised |
+Three things are decided by comparing the title with the caption, that is with the `name` and
+`designation` of `first_party` and `second_party`, ignoring letter case and commas and full
+stops at the edges of words:
+
+1. A party in the caption is followed to the end of its name, whatever words the name holds.
+2. A party in the caption followed by something that is not this kind of document owns some
+   other document: `Defendant's Appendix Accompanying Plaintiff's Motion to Strike` is not a
+   motion.
+3. One of the words `regarding`, `concerning`, `opposing`, `supporting`, `addressing`,
+   `against`, `about`, `re`, `exhibit` or `sur-reply` in front of a party in the caption marks a
+   reference: `Sur-Reply Opposing Plaintiff's Motion to Compel` and
+   `Exhibit A: Defendant's Complaint` are not treated as that motion or that complaint.
+
+| Title | First party in the caption | Result |
 |---|---|---|
-| `State of Anystate's Complaint` | State of Anystate | Yes, refused as a complaint |
-| `State of Anystate's Complaint` | Jane Q. Example | No |
-| `Smith and Jones Partners' Motion to Compel` | Jane Q. Example | No |
-| `Withdrawal of Plaintiff's Motion to Compel` | any | No, and it should not be: it is not a motion |
+| `State of Anystate's Complaint` | State of Anystate | Refused as a complaint |
+| `State of Anystate's Complaint` | Jane Q. Example | **Not recognised** |
+| `Smith and Jones Partners' Motion to Compel` | Jane Q. Example | **Not recognised** |
+| `Withdrawal of Plaintiff's Motion to Compel` | any | Not a motion, and built |
+| `Citizens Against Noise's Complaint` | Jane Q. Example | Refused as a complaint |
+| `Exhibit A: Plaintiff's Complaint` | any | A reference, and built |
+| `Exhibit A: Acme Corp.'s Complaint` | Jane Q. Example | **Refused as a complaint** |
+| `Sur-Reply Opposing Acme Corp.'s Motion to Compel` | Jane Q. Example | **Treated as a motion** |
+| `Excerpts From Plaintiff's Complaint` | any | **Refused as a complaint** |
+| `Brief Regarding Acme Corp.'s Complaint` | any | Built |
 
-The builder cannot tell the second and third rows from the fourth without the caption, because
-the words before the possessive could name a party or another document. For a motion or a
-declaration by such a party, set `document_type` so the check runs. Do not use the builder
-for a complaint or a summons under any title.
+Two limits follow, and both are deliberate.
 
-A title that opens with a reference to another party's document is not treated as that
-document: a document word, one of `regarding`, `concerning`, `opposing`, `supporting`,
-`addressing`, `against`, `about`, `re`, `exhibit` or `sur-reply`, or a colon before the
-possessive ends the search. The word list is a judgment, not a rule of law, and it does not
-cover every way of referring to a document; read the message when a title is refused.
+- **A name with "of" or "and" that is not in the caption is not recognised** (rows 2 and 3).
+  Without the caption the builder cannot tell those rows from row 4. For a motion or a
+  declaration by such a party, set `document_type` so the check runs. Do not use the builder
+  for a complaint or a summons under any title.
+- **A reference is recognised reliably only in front of a party in the caption.** The listed
+  words mark a reference there (row 6). In front of anyone else's name they do not (rows 7
+  and 8), because the builder cannot tell `Exhibit A: Acme Corp.` from a name such as
+  `Exhibit Works LLC`, and row 5 has to stay refused. The one exception is a name with a
+  possessive inside it, as in `Exhibit A: Baker's Dozen LLC's Complaint`, which is read as a
+  reference. A reference made in other words is treated as the document itself even for a
+  party in the caption (row 9).
+
+**What works for any reference title.** Open the title with one of the document words the
+builder knows: `Answer`, `Brief`, `Response`, `Reply`, `Opposition`, `Notice`, `Memorandum`,
+`Objection` or `Stipulation` (row 10). `Exhibit` and the other listed words help only in front
+of a party in the caption. In a draft build a motion or declaration title that is not
+supported only warns; a complaint or summons title is refused in a draft as well.
+
+The word list is a judgment, not a rule of law.
 
 Options are read in full only: `--overwrite`, `--draft` and `--protected-info-reviewed` are not
 accepted in a shortened form.

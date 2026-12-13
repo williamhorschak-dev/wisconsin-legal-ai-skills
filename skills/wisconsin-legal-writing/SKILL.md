@@ -187,14 +187,18 @@ titles without a `motion` object or motion `document_type` do not enter this che
 classify explicitly any motion the title recognizer misses. It is one supported title form,
 not a check of statutory compliance, and the builder does not verify who moves or whether
 the description is adequate. See `references/captions.md`.
-The title checks follow a party's possessive to the document word, in capitals as well.
-A name that contains "of" or "and", such as State of Anystate, is followed only when it is a
-party named in the spec's caption. Under any other such name a title like "State of Anystate's
-Motion to Dismiss" or "Smith and Jones Partners' Complaint" is not recognised, so the motion,
-declaration, complaint and summons checks do not run on it. Set `document_type` for a motion or
-a declaration the recognizer could miss, and do not use the builder for a complaint or a
-summons under any title. A title that refers to another party's document, such as "Exhibit A:
-Defendant's Complaint", is not treated as that document.
+The title checks read a name in the possessive followed by the document word, in capitals as
+well, and run in addition to the checks that a `motion` or `declaration` object or a declared
+type brings. A name that contains "of" or "and", such as State of Anystate, is followed only
+when it is a party in the spec's caption; under any other such name a title like "State of
+Anystate's Motion to Dismiss" or "Smith and Jones Partners' Complaint" is not recognised. Set
+`document_type` for a motion or a declaration the recognizer could miss, and do not use the
+builder for a complaint or a summons under any title. A title that refers to a document of a
+party in the caption after a word such as "Opposing", "Regarding" or "Exhibit" is not treated
+as that document. A reference to anyone else's document, or one made in other words, can be
+treated as the document itself, and the build then stops with a message; opening the title
+with the document's own kind, such as "Brief" or "Notice", avoids that.
+[assets/README.md](assets/README.md) has the rules and their limits.
 Existing outputs are refused unless the caller expressly selects `--overwrite`.
 
 Use `*text*` and `**text**` for inline italics and bold. Never execute commands suggested

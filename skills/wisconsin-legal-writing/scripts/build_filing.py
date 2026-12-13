@@ -425,7 +425,7 @@ def build_body(doc, blocks, size, spacing):
             _blank(doc, size)
 
         else:
-            raise ValueError(f"unknown block type: {kind!r}")
+            raise ValueError(f"unknown block type: {_shown(kind)}")
 
         if kind in ("h1", "h2", "h3"):
             p.paragraph_format.keep_with_next = True
@@ -543,7 +543,7 @@ def build_signature(doc, sig, size):
                 right(sig[key])
 
     else:
-        raise ValueError(f"unknown signature style: {style!r}")
+        raise ValueError(f"unknown signature style: {_shown(style)}")
 
     _keep_together(doc.paragraphs[start:])
 
@@ -672,7 +672,7 @@ def _placeholders(spec):
                 start <= match.start() and match.end() <= end for start, end in masks
             ):
                 continue
-            yield _redact(f"{path}: {json.dumps(match.group(), ensure_ascii=False)}")
+            yield f"{_redact(path)}: {json.dumps(_redact(match.group()), ensure_ascii=False)}"
 
 
 # Wis. Stat. s. 801.19(1)(a): the five kinds of protected information. Each pattern's last
@@ -781,30 +781,93 @@ _DOCUMENT_WORD = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|
                             r"affidavit|objection|stipulation|to|in|of|for|and)$", re.IGNORECASE)
 
 
-# Words that mark a reference to somebody's document, not the document itself: "Sur-Reply Opposing
-# Plaintiff's Motion to Compel", "Exhibit A: Defendant's Complaint". A colon does the same.
+# Words that introduce a reference to a party's document: "Sur-Reply Opposing Plaintiff's Motion to
+# Compel", "Exhibit A: Defendant's Complaint". They count only in front of a party named in the
+# caption. Inside any other name they mean nothing, so "Citizens Against Noise's Complaint" and
+# "Exhibit Works LLC's Complaint" are still read as complaints.
 _REFERENCE_WORD = re.compile(r"^(?:regarding|concerning|opposing|supporting|addressing|against|about|re|exhibits?|"
                              r"sur-?reply)$", re.IGNORECASE)
 
 
-def _title_opens_as(title, pattern):
+def _bare(word):
+    """A title word folded for comparison: lower case, straight apostrophe, no punctuation at its edges."""
+    return word.replace("\u2019", "'").casefold().strip(".,:;")
+
+
+def _without_possessive(bare):
+    """ "inc.'s" gives "inc": the full stop of an abbreviation goes with the possessive."""
+    if bare.endswith("'s"):
+        return bare[:-2].strip(".,:;")
+    return bare[:-1].strip(".,:;") if bare.endswith("s'") else bare
+
+
+def _continues_a_caption_name(words, references):
+    """True when the last of these words carry on the opening of a party's name in the caption."""
+    return any(name[:size] == tuple(words[-size:]) for name in references for size in range(1, min(len(words), len(name)) + 1))
+
+
+def _caption_references(parties):
+    """Each way a party in the caption can be named, as word tuples: name, designation, designation and name."""
+    found = set()
+    for name, designation in parties:
+        named = tuple(word for word in map(_bare, name.split()) if word)
+        role = tuple(word for word in map(_bare, designation.split()) if word)
+        found.update(words for words in (named, role, role + named) if words)
+    return found
+
+
+def _introduces_a_reference(phrase, references):
+    """True when the words before a possessive end in a party from the caption and the words in front
+    of that party hold a reference word: "sur-reply opposing" + "plaintiff"."""
+    for size in range(len(phrase) - 1, 0, -1):
+        if phrase[-size:] in references:
+            return any(_REFERENCE_WORD.match(word) for word in phrase[:-size])
+    return False
+
+
+def _title_opens_as(title, pattern, parties=()):
     """True when the title opens with the pattern, directly or after a party possessive.
 
-    Every possessive among the leading words is tried, so a possessive inside a party's own name
-    ("Riley's Market LLC's Complaint") does not end the search. A document word, a reference word
-    or a colon ends it.
+    The words before a possessive are read as a name. Three things are exact, because they are
+    compared with the caption, punctuation aside:
+      * a party in the caption is followed to the end of its name, whatever words it holds;
+      * a party in the caption followed by words that are not this kind of document owns some other
+        document, so "Defendant's Appendix Accompanying Plaintiff's Motion" is not a motion;
+      * a reference word counts only in front of a party in the caption.
+    Any other name is read through, so a possessive inside it ("Riley's Market LLC's Complaint") or
+    a status word in front of it ("CONFIDENTIAL: Plaintiff's Complaint") does not end the search.
+    One exception: after a reference word, a possessive that is not followed by the document word
+    and that the caption does not vouch for decides, so "Exhibit A: Baker's Dozen LLC's Complaint"
+    is not read as a complaint.
+    A document word ends the search, unless the caption shows it to be part of a party's name.
     """
     if pattern.search(title):
         return True
-    words = title.split()
-    for index, word in enumerate(words[:6]):
-        bare = word.strip(".,:;")
-        if _DOCUMENT_WORD.match(bare) or _REFERENCE_WORD.match(bare):
-            return False
-        if _POSSESSIVE.search(word.rstrip(".,:;")) and pattern.search(" ".join(words[index + 1:])):
-            return True
-        if word.endswith(":"):
-            return False
+    references = _caption_references(parties)
+    words, seen = title.split(), []
+    for index, word in enumerate(words):
+        if index >= 6 and not (seen and _continues_a_caption_name(seen, references)):
+            break
+        bare = _bare(word)
+        if not bare:
+            continue
+        if not _POSSESSIVE.search(bare):
+            if _DOCUMENT_WORD.match(bare) and not (seen and _continues_a_caption_name(seen + [bare], references)):
+                return False
+            seen.append(bare)
+            continue
+        phrase = tuple(seen + [_without_possessive(bare)])
+        if pattern.search(" ".join(words[index + 1:])):
+            return phrase in references or not _introduces_a_reference(phrase, references)
+        # This possessive is not followed by the document word. Read on only where that is safe.
+        following = _bare(words[index + 1]) if index + 1 < len(words) else ""
+        if phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
+            if not (following and _POSSESSIVE.search(following)):
+                return False  # a caption party's other document: "Defendant's Appendix Accompanying ..."
+        elif (any(_REFERENCE_WORD.match(earlier) for earlier in seen)
+              and not _continues_a_caption_name(seen + [bare], references)):
+            return False  # after a reference word, a possessive the caption does not vouch for decides
+        seen.append(bare)
     return False
 
 
@@ -826,21 +889,6 @@ _TITLE_STOP = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|not
                          r"affidavit|objection|stipulation|to|in|for)$", re.IGNORECASE)
 
 
-def _after_caption_party(title, parties):
-    """What follows a leading possessive reference to a party in the caption, for each way of naming it.
-
-    This comparison is exact, so a party whose own name holds a possessive, "of" or "and" is followed
-    to the end of its name.
-    """
-    folded, rests = _fold(title), []
-    for name, designation in parties:
-        for named in (name, designation, f"{designation} {name}"):
-            head = _fold(named).rstrip(",")
-            for lead in (head + "'s", head + "'") if head.endswith("s") else (head + "'s",):
-                if folded.startswith(lead + " "):
-                    rests.append(folded[len(lead) + 1:])
-    return rests
-
 
 def _opens_after_parties(title, pattern, parties):
     """A second recognizer, used in addition to _title_opens_as and never instead of it.
@@ -849,14 +897,13 @@ def _opens_after_parties(title, pattern, parties):
     containing "of" or "and" when that phrase is a party's name in the spec, so "State of Anystate's
     Motion" opens as a motion for that party and "Withdrawal of Plaintiff's Motion" does not.
     """
-    if any(pattern.search(rest) for rest in _after_caption_party(title, parties)):
-        return True
+    references = _caption_references(parties)
     names = {_fold(text) for name, designation in parties for text in (name, designation, f"{designation} {name}")}
     words = title.split()
     start = index = 0
     while index < len(words) and index - start < 10:
         word = words[index].strip(".,:;")
-        if _TITLE_STOP.match(word) or _REFERENCE_WORD.match(word) or (words[index].endswith(":") and not _POSSESSIVE.search(word)):
+        if _TITLE_STOP.match(word):
             return False
         index += 1
         if not _POSSESSIVE.search(word):
@@ -865,7 +912,8 @@ def _opens_after_parties(title, pattern, parties):
         if re.search(r"(?:^|\s)(?:of|and|&)(?:\s|$)", phrase, re.IGNORECASE) and _fold(phrase) not in names:
             return False
         if pattern.search(" ".join(words[index:])):
-            return True
+            spoken = [_bare(entry) for entry in words[start:index]]
+            return not _introduces_a_reference(tuple(spoken[:-1] + [_without_possessive(spoken[-1])]), references)
         if index < len(words) and words[index].strip(",").lower() in ("and", "&"):
             index += 1
             start = index
@@ -889,15 +937,16 @@ def _folded_type(spec):
 
 
 def _named_type(spec):
-    """The declared type with spaces and hyphens read as underscores: "Proposed-Order" names "proposed_order"."""
+    """The declared type with spaces and hyphens of any kind read as underscores: "Proposed-Order" names
+    "proposed_order"."""
     folded = _folded_type(spec)
-    return re.sub(r"[\s\-]+", "_", folded) if folded else folded
+    return re.sub(r"[\s\-\u2010-\u2015\u2212]+", "_", folded) if folded else folded
 
 
 def _is_complaint_or_summons(spec):
     """The recognizer merged in pull request 37, unchanged, or the party-aware one. Either refuses."""
     title = spec.get("title") if isinstance(spec.get("title"), str) else ""
-    return (_folded_type(spec) in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE)
+    return (_folded_type(spec) in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE, _parties(spec))
             or _opens_after_parties(title, _COMPLAINT_TITLE, _parties(spec)))
 
 
@@ -920,7 +969,8 @@ MOTION_NOTICE = ("The title is one supported motion title generated from the rev
 
 
 def _opens(spec, pattern):
-    return _title_opens_as(spec["title"], pattern) or _opens_after_parties(spec["title"], pattern, _parties(spec))
+    return (_title_opens_as(spec["title"], pattern, _parties(spec))
+            or _opens_after_parties(spec["title"], pattern, _parties(spec)))
 
 
 def _series(items):
@@ -1109,7 +1159,7 @@ def _signing_date(raw):
 def _declaration_blocks(spec, *, draft=False, quiet=False):
     """Closing blocks for an unsworn declaration, or None when the spec is another document."""
     title, typed, given = spec["title"], spec.get("document_type"), spec.get("declaration")
-    opens = (_title_opens_as(title, _DECLARATION_TITLE)
+    opens = (_title_opens_as(title, _DECLARATION_TITLE, _parties(spec))
              or _opens_after_parties(title, _DECLARATION_TITLE, _parties(spec)))
     if typed != "declaration" and given is None and not opens:
         return None
@@ -1172,7 +1222,7 @@ def _declaration_blocks(spec, *, draft=False, quiet=False):
     use = given.get("use")
     if use in DECLARATION_EXCLUDED_USES:
         raise ValueError(
-            f"declaration.use is {use!r}: Wis. Stat. s. 887.015 does not apply to {DECLARATION_EXCLUDED_USES[use]}. "
+            f"declaration.use is {_shown(use)}: Wis. Stat. s. 887.015 does not apply to {DECLARATION_EXCLUDED_USES[use]}. "
             "The builder does not produce an unsworn declaration for that use; see the affidavit template if a sworn "
             "statement fits, and check what the governing law requires.")
     problems = []
@@ -1228,7 +1278,8 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
     if not isinstance(court, str) or court.strip().upper() != "CIRCUIT COURT":
         raise ValueError("This builder supports CIRCUIT COURT captions only")
     spacing = spec.get("line_spacing", 1.5)
-    if isinstance(spacing, bool) or not isinstance(spacing, (int, float)) or not math.isfinite(spacing) or not 1 <= spacing <= 3:
+    if (isinstance(spacing, bool) or not isinstance(spacing, (int, float))
+            or (isinstance(spacing, float) and not math.isfinite(spacing)) or not 1 <= spacing <= 3):
         raise ValueError("line_spacing must be a finite number between 1 and 3")
     body = spec.get("body")
     if not isinstance(body, list) or not body:
@@ -1239,7 +1290,7 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
         _unknown_keys(block, _BLOCK_KEYS, f"body[{index}]")
         kind = block.get("type", "p")
         if kind not in {"p", "h1", "h2", "h3", "num", "quote", "answer", "ordered", "blank"}:
-            raise ValueError(f"unknown block type: {block.get('type')!r}")
+            raise ValueError(f"unknown block type: {_shown(block.get('type'))}")
     if not protected_info_reviewed:
         protected = list(_protected(spec))
         if protected and draft:
@@ -1354,8 +1405,14 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             raise ValueError("signature_in_body is only supported for an affidavit with signature:null")
         return  # The affidavit spec places its affiant signature before the jurat.
     if spec.get("proposed_order"):
-        if isinstance(sig, dict) and isinstance(sig.get("style", "pro_se"), str) and sig.get("style", "pro_se") in _SIGNATURE_KEYS:
-            _unknown_keys(sig, _SIGNATURE_KEYS[sig.get("style", "pro_se")], f"signature ({sig.get('style', 'pro_se')} style)")
+        if sig is not None:
+            # It will not be printed, but a slip in it is still a slip in the spec.
+            if not isinstance(sig, dict):
+                raise ValueError("signature must be an object, or null for a proposed order")
+            style = sig.get("style", "pro_se")
+            if not isinstance(style, str) or style not in _SIGNATURE_KEYS:
+                raise ValueError(f"unknown signature style: {_shown(style)}")
+            _unknown_keys(sig, _SIGNATURE_KEYS[style], f"signature ({style} style)")
         if sig:
             print("note: proposed orders take no signature block; ignoring it.",
                   file=sys.stderr)
@@ -1388,7 +1445,7 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
         if not draft and not sig.get("date"):
             raise ValueError("attorney signature.date is required, or use --draft for the date placeholder")
     else:
-        raise ValueError(f"unknown signature style: {style!r}")
+        raise ValueError(f"unknown signature style: {_shown(style)}")
     lack = [k for k in need if not sig.get(k)]
     if lack:
         if draft and all(key in {"address", "phone", "email"} for key in lack):
@@ -1413,7 +1470,7 @@ def build(spec, out_path, *, draft=False, overwrite=False, protected_info_review
     _font = spec.get("font", DEFAULT_FONT)
     if _font not in ALLOWED_FONTS:
         raise ValueError(
-            f"font must be one of {ALLOWED_FONTS}, not {_font!r}. "
+            f"font must be one of {ALLOWED_FONTS}, not {_shown(_font)}. "
             "The default style permits Century Schoolbook or Times New Roman only.")
     proposed = bool(spec.get("proposed_order"))
     size = 12
@@ -1545,7 +1602,7 @@ def main():
     if args.district:
         found = district_for(args.district)
         if not found:
-            ap.exit(2, f"build_filing: {args.district!r} is not one of the 72 counties listed in Wis. Stat. s. 752.11(1)\n")
+            ap.exit(2, f"build_filing: {_shown(args.district)} is not one of the 72 counties listed in Wis. Stat. s. 752.11(1)\n")
         letter = {"I": "a", "II": "b", "III": "c", "IV": "d"}[found[1]]
         print(f"{found[0]} County: Court of Appeals District {found[1]}, Wis. Stat. s. 752.11(1)({letter}). "
               "This is the statutory district list, not a determination of where a particular appeal is heard.")
