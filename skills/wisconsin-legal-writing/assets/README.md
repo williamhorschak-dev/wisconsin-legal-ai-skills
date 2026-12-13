@@ -95,10 +95,13 @@ These checks run on the title. A `motion` or `declaration` object, or `document_
 `"motion"`, `"declaration"`, `"complaint"` or `"summons"`, brings the same checks whatever the
 title says.
 
-The words before the possessive are read as a name. A possessive inside the name, or a status
-word in front of it, does not end the reading: `Baker's Dozen LLC's Complaint`,
-`Plaintiff's Counsel's Motion to Withdraw` and `CONFIDENTIAL: Plaintiff's Complaint` are all
-recognised. A document word such as `Answer`, `Brief`, `Notice`, `of`, `to` or `and` ends it.
+The words before the possessive are read as a name. A status word in front of the name does
+not end the reading: `CONFIDENTIAL: Plaintiff's Complaint` is recognised. A possessive inside
+the name is read through when the name opens the title or follows a colon, as in
+`Baker's Dozen LLC's Complaint`, `CONFIDENTIAL: Baker's Dozen LLC's Complaint` and
+`Plaintiff's Counsel's Motion to Withdraw`. After other words it is not: `Excerpts From Baker's
+Dozen LLC's Complaint` is not read as a complaint. A document word such as `Answer`, `Brief`,
+`Notice`, `of`, `to` or `and` ends the reading.
 
 Three things are decided by comparing the title with the caption, that is with the `name` and
 `designation` of `first_party` and `second_party`, ignoring letter case and commas and full

@@ -836,11 +836,13 @@ def _title_opens_as(title, pattern, parties=()):
       * a party in the caption followed by words that are not this kind of document owns some other
         document, so "Defendant's Appendix Accompanying Plaintiff's Motion" is not a motion;
       * a reference word counts only in front of a party in the caption.
-    Any other name is read through, so a possessive inside it ("Riley's Market LLC's Complaint") or
-    a status word in front of it ("CONFIDENTIAL: Plaintiff's Complaint") does not end the search.
-    One exception: after a reference word, a possessive that is not followed by the document word
-    and that the caption does not vouch for decides, so "Exhibit A: Baker's Dozen LLC's Complaint"
-    is not read as a complaint.
+    Any other name is read to its possessive, so a status word in front of it ("CONFIDENTIAL:
+    Plaintiff's Complaint") does not end the search. A possessive that is not followed by the
+    document word is read through when it opens a name where one can begin, at the start of the
+    title or straight after a colon, with no reference word before it: "Riley's Market LLC's
+    Complaint", "CONFIDENTIAL: Riley's Market LLC's Complaint". Anywhere else it decides, as it
+    always has: "Exhibit A: Baker's Dozen LLC's Complaint" and "Excerpts From Baker's Dozen LLC's
+    Complaint" are not read as complaints.
     A document word ends the search, unless the caption shows it to be part of a party's name that
     begins at the start of the title or straight after a colon.
     """
@@ -869,9 +871,9 @@ def _title_opens_as(title, pattern, parties=()):
         if phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
             if not (following and _POSSESSIVE.search(following)):
                 return False  # a caption party's other document: "Defendant's Appendix Accompanying ..."
-        elif (any(_REFERENCE_WORD.match(earlier) for earlier in seen)
-              and not _continues_a_caption_name(seen + [bare], references, openings)):
-            return False  # after a reference word, a possessive the caption does not vouch for decides
+        elif not _continues_a_caption_name(seen + [bare], references, openings) and (
+                len(seen) not in openings or any(_REFERENCE_WORD.match(earlier) for earlier in seen)):
+            return False  # it decides, unless it opens a name where one can begin and no reference word comes first
         seen.append(bare)
     return False
 

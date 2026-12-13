@@ -498,6 +498,11 @@ class StrictInputTests(unittest.TestCase):
             for options in ((), ("--draft",)):
                 with self.subTest(unvouched_name=title, options=options):
                     self.assertIn("Smith requests fourteen days.", self.built(response(title=title), *options))
+        # The same holds after other words, where a name cannot be told from a description.
+        for title in ("Excerpts From Baker's Dozen LLC's Complaint", "Timeline Rebutting Miller's Farm Inc.'s Motion to Compel",
+                      "Old Miller's Farm Inc.'s Declaration"):
+            with self.subTest(after_other_words=title):
+                self.assertIn("Smith requests fourteen days.", self.built(response(title=title)))
         # After a status word it is still that party's own document.
         for title in ("CONFIDENTIAL: Baker's Dozen LLC's Summons", "CONFIDENTIAL: BAKER'S DOZEN LLC's Complaint",
                       "DRAFT: Miller\u2019s Farm Inc.\u2019s Complaint"):
