@@ -516,6 +516,12 @@ class StrictInputTests(unittest.TestCase):
                     self.assertIn("Smith requests fourteen days.", self.built(response(title=title), *options))
         self.assertIn("Smith requests fourteen days.",
                       self.built(self.named_party("State of Anystate", "Certificate of Service of State of Anystate's Complaint")))
+        # A caption name holding "of" or "and" is followed from the start of the title or after a colon,
+        # not after other words: these built before this series of changes and still build.
+        for title in ("Excerpts From State of Anystate's Complaint", "Timeline Rebutting STATE OF ANYSTATE'S MOTION TO COMPEL",
+                      "Joint State of Anystate's Declaration"):
+            with self.subTest(after_other_words=title):
+                self.assertIn("Smith requests fourteen days.", self.built(self.named_party("State of Anystate", title)))
 
     def test_another_party_s_document_after_a_leading_description_builds(self):
         titles = ("Defendant\u2019s Appendix Accompanying Plaintiff\u2019s Motion to Strike",

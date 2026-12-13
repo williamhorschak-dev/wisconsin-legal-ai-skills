@@ -104,7 +104,9 @@ Three things are decided by comparing the title with the caption, that is with t
 `designation` of `first_party` and `second_party`, ignoring letter case and commas and full
 stops at the edges of words:
 
-1. A party in the caption is followed to the end of its name, whatever words the name holds.
+1. A party in the caption is followed to the end of its name, whatever words the name holds,
+   when the name begins at the start of the title or straight after a colon:
+   `State of Anystate's Complaint` and `CONFIDENTIAL: State of Anystate's Complaint`.
 2. A party in the caption followed by something that is not this kind of document owns some
    other document: `Defendant's Appendix Accompanying Plaintiff's Motion to Strike` is not a
    motion.

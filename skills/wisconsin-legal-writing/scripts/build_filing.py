@@ -801,9 +801,11 @@ def _without_possessive(bare):
     return bare[:-1].strip(".,:;") if bare.endswith("s'") else bare
 
 
-def _continues_a_caption_name(words, references):
-    """True when the last of these words carry on the opening of a party's name in the caption."""
-    return any(name[:size] == tuple(words[-size:]) for name in references for size in range(1, min(len(words), len(name)) + 1))
+def _continues_a_caption_name(words, references, openings):
+    """True when the last of these words carry on the opening of a party's name in the caption, and
+    that name begins where a name can begin: at the start of the title or straight after a colon."""
+    return any(name[:size] == tuple(words[-size:]) and len(words) - size in openings
+               for name in references for size in range(1, min(len(words), len(name)) + 1))
 
 
 def _caption_references(parties):
@@ -839,22 +841,25 @@ def _title_opens_as(title, pattern, parties=()):
     One exception: after a reference word, a possessive that is not followed by the document word
     and that the caption does not vouch for decides, so "Exhibit A: Baker's Dozen LLC's Complaint"
     is not read as a complaint.
-    A document word ends the search, unless the caption shows it to be part of a party's name.
+    A document word ends the search, unless the caption shows it to be part of a party's name that
+    begins at the start of the title or straight after a colon.
     """
     if pattern.search(title):
         return True
     references = _caption_references(parties)
-    words, seen = title.split(), []
+    words, seen, openings = title.split(), [], {0}
     for index, word in enumerate(words):
-        if index >= 6 and not (seen and _continues_a_caption_name(seen, references)):
+        if index >= 6 and not (seen and _continues_a_caption_name(seen, references, openings)):
             break
         bare = _bare(word)
         if not bare:
             continue
         if not _POSSESSIVE.search(bare):
-            if _DOCUMENT_WORD.match(bare) and not (seen and _continues_a_caption_name(seen + [bare], references)):
+            if _DOCUMENT_WORD.match(bare) and not _continues_a_caption_name(seen + [bare], references, openings):
                 return False
             seen.append(bare)
+            if word.rstrip(".,;").endswith(":"):
+                openings.add(len(seen))  # "CONFIDENTIAL:" and "Exhibit A:" are followed by the start of a name
             continue
         phrase = tuple(seen + [_without_possessive(bare)])
         if pattern.search(" ".join(words[index + 1:])):
@@ -865,7 +870,7 @@ def _title_opens_as(title, pattern, parties=()):
             if not (following and _POSSESSIVE.search(following)):
                 return False  # a caption party's other document: "Defendant's Appendix Accompanying ..."
         elif (any(_REFERENCE_WORD.match(earlier) for earlier in seen)
-              and not _continues_a_caption_name(seen + [bare], references)):
+              and not _continues_a_caption_name(seen + [bare], references, openings)):
             return False  # after a reference word, a possessive the caption does not vouch for decides
         seen.append(bare)
     return False
