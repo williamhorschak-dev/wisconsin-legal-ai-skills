@@ -408,11 +408,12 @@ def build_body(doc, blocks, size, spacing):
             p = _para(doc, align=WD_ALIGN_PARAGRAPH.JUSTIFY, line_spacing=spacing,
                       first_line_indent=DESIGNATION_INDENT)
             label, colon, rest = text.partition(":")
-            if colon:
+            if colon and (not rest or rest[0].isspace()) and "*" not in label:
                 _style_run(p.add_run(label + ":"), size=size, bold=True)
                 _emit(p, rest, size=size)
             else:
-                # No label to set in bold. Print the supplied words as they are; adding a colon changed them.
+                # No leading label: no colon, a colon inside a time such as 8:30, or emphasis marks before
+                # it. Print the supplied words as they are; adding a colon or bolding to the colon changed them.
                 _emit(p, text, size=size)
 
         elif kind == "ordered":                  # proposed order item
@@ -615,8 +616,8 @@ def _unknown_keys(found, known, where):
         if hint:
             notes.append(hint)
         elif close:
-            notes.append(f"Did you mean \"{close[0]}\" in place of {_redact(repr(key))}?")
-    raise ValueError(f"{where} has unknown key(s): " + ", ".join(_redact(repr(key)) for key in unknown)
+            notes.append(f"Did you mean \"{close[0]}\" in place of {_shown(key)}?")
+    raise ValueError(f"{where} has unknown key(s): " + ", ".join(_shown(key) for key in unknown)
                      + ". Known keys: " + ", ".join(known) + ". " + " ".join(notes + [
                          "An unknown key is refused because ignoring it can drop text or change the signature line."]))
 
@@ -625,7 +626,7 @@ def _no_repeated_keys(pairs):
     found = {}
     for key, value in pairs:
         if key in found:
-            raise ValueError(f"the spec repeats the key {_redact(repr(key))} inside one object. JSON keeps only the last "
+            raise ValueError(f"the spec repeats the key {_shown(key)} inside one object. JSON keeps only the last "
                              "of two values, so one of them would be lost without notice. Keep one.")
         found[key] = value
     return found
@@ -656,7 +657,7 @@ def _strings(value, path=""):
             if isinstance(key, str) and key.isidentifier():
                 child = f"{path}.{key}" if path else key
             else:
-                child = f"{path}[{json.dumps(key)}]"
+                child = f"{path}[{json.dumps(_masked(key))}]"
             yield from _strings(item, child)
     elif isinstance(value, list):
         for index, item in enumerate(value):
@@ -713,6 +714,23 @@ _PROTECTED_MESSAGE = (
     "exhibits and is not a redaction check:\n")
 
 
+def _masked(value):
+    """The same value with every protected-number match masked, inside nested lists and objects too."""
+    if isinstance(value, str):
+        return _redact(value)
+    if isinstance(value, dict):
+        return {_masked(key): _masked(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_masked(item) for item in value]
+    return value
+
+
+def _shown(value):
+    """A key or value quoted for a message. It is masked before it is quoted: quoting first turns a
+    leading tab into the letters backslash-t, which then touch the first digit and hide it from the screen."""
+    return _redact(repr(_masked(value)))
+
+
 def _redact(text):
     """Replace the digits of every protected-number match with # so no diagnostic repeats one."""
     spans = [match.span(match.lastindex or 0) for _, pattern in _PROTECTED for match in pattern.finditer(text)]
@@ -763,16 +781,30 @@ _DOCUMENT_WORD = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|
                             r"affidavit|objection|stipulation|to|in|of|for|and)$", re.IGNORECASE)
 
 
+# Words that mark a reference to somebody's document, not the document itself: "Sur-Reply Opposing
+# Plaintiff's Motion to Compel", "Exhibit A: Defendant's Complaint". A colon does the same.
+_REFERENCE_WORD = re.compile(r"^(?:regarding|concerning|opposing|supporting|addressing|against|about|re|exhibits?|"
+                             r"sur-?reply)$", re.IGNORECASE)
+
+
 def _title_opens_as(title, pattern):
-    """True when the title opens with the pattern, directly or after a party possessive."""
+    """True when the title opens with the pattern, directly or after a party possessive.
+
+    Every possessive among the leading words is tried, so a possessive inside a party's own name
+    ("Riley's Market LLC's Complaint") does not end the search. A document word, a reference word
+    or a colon ends it.
+    """
     if pattern.search(title):
         return True
     words = title.split()
     for index, word in enumerate(words[:6]):
-        if _DOCUMENT_WORD.match(word.strip(".,:;")):
+        bare = word.strip(".,:;")
+        if _DOCUMENT_WORD.match(bare) or _REFERENCE_WORD.match(bare):
             return False
-        if _POSSESSIVE.search(word.rstrip(".,:;")):
-            return bool(pattern.search(" ".join(words[index + 1:])))
+        if _POSSESSIVE.search(word.rstrip(".,:;")) and pattern.search(" ".join(words[index + 1:])):
+            return True
+        if word.endswith(":"):
+            return False
     return False
 
 
@@ -794,6 +826,22 @@ _TITLE_STOP = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|not
                          r"affidavit|objection|stipulation|to|in|for)$", re.IGNORECASE)
 
 
+def _after_caption_party(title, parties):
+    """What follows a leading possessive reference to a party in the caption, for each way of naming it.
+
+    This comparison is exact, so a party whose own name holds a possessive, "of" or "and" is followed
+    to the end of its name.
+    """
+    folded, rests = _fold(title), []
+    for name, designation in parties:
+        for named in (name, designation, f"{designation} {name}"):
+            head = _fold(named).rstrip(",")
+            for lead in (head + "'s", head + "'") if head.endswith("s") else (head + "'s",):
+                if folded.startswith(lead + " "):
+                    rests.append(folded[len(lead) + 1:])
+    return rests
+
+
 def _opens_after_parties(title, pattern, parties):
     """A second recognizer, used in addition to _title_opens_as and never instead of it.
 
@@ -801,12 +849,14 @@ def _opens_after_parties(title, pattern, parties):
     containing "of" or "and" when that phrase is a party's name in the spec, so "State of Anystate's
     Motion" opens as a motion for that party and "Withdrawal of Plaintiff's Motion" does not.
     """
+    if any(pattern.search(rest) for rest in _after_caption_party(title, parties)):
+        return True
     names = {_fold(text) for name, designation in parties for text in (name, designation, f"{designation} {name}")}
     words = title.split()
     start = index = 0
     while index < len(words) and index - start < 10:
         word = words[index].strip(".,:;")
-        if _TITLE_STOP.match(word):
+        if _TITLE_STOP.match(word) or _REFERENCE_WORD.match(word) or (words[index].endswith(":") and not _POSSESSIVE.search(word)):
             return False
         index += 1
         if not _POSSESSIVE.search(word):
@@ -830,9 +880,18 @@ _NAMED_TYPES = ("motion", "brief", "discovery", "affidavit", "declaration", "pro
                 "appellate_brief")
 
 
+_ORDER_TYPES = ("proposed_order", "order")
+
+
 def _folded_type(spec):
     typed = spec.get("document_type")
     return typed.strip().casefold() if isinstance(typed, str) else None
+
+
+def _named_type(spec):
+    """The declared type with spaces and hyphens read as underscores: "Proposed-Order" names "proposed_order"."""
+    folded = _folded_type(spec)
+    return re.sub(r"[\s\-]+", "_", folded) if folded else folded
 
 
 def _is_complaint_or_summons(spec):
@@ -880,7 +939,7 @@ def _motion_titles(spec, given):
     for entry in given.get("movers", []):
         if isinstance(entry, str):
             if entry not in caption:
-                problems.append(f"motion.movers: {_redact(repr(entry))} is not \"first_party\" or \"second_party\"; give a person "
+                problems.append(f"motion.movers: {_shown(entry)} is not \"first_party\" or \"second_party\"; give a person "
                                 "the caption does not print as {\"name\": ..., \"designation\": ...}")
                 continue
             key, (name, designation) = entry, caption[entry]
@@ -891,11 +950,11 @@ def _motion_titles(spec, given):
                 problems.append("motion.movers: a mover outside the caption needs a name")
                 continue
             if _fold(name) in caption_names:
-                problems.append(f"motion.movers: {_redact(repr(name))} is a party in the caption; refer to that party as "
+                problems.append(f"motion.movers: {_shown(name)} is a party in the caption; refer to that party as "
                                 "\"first_party\" or \"second_party\"")
                 continue
         if key in seen:
-            problems.append(f"motion.movers lists {_redact(repr(name))} twice; list each party seeking the order or relief once")
+            problems.append(f"motion.movers lists {_shown(name)} twice; list each party seeking the order or relief once")
             continue
         seen.add(key)
         movers.append((name, designation))
@@ -953,7 +1012,7 @@ def _check_motion(spec, *, draft=False, quiet=False):
     elif typed is not None and typed != "motion":
         raise ValueError(
             "contradictory spec: " + ("a motion object is given" if given is not None else "the title opens as a motion")
-            + f" but document_type is {_redact(repr(typed))}. Set document_type to \"motion\", or change the title and remove "
+            + f" but document_type is {_shown(typed)}. Set document_type to \"motion\", or change the title and remove "
               "the motion object if this is another document.")
     elif spec.get("proposed_order"):
         raise ValueError("contradictory spec: a motion cannot be a proposed order. Build the motion and the proposed order "
@@ -965,7 +1024,7 @@ def _check_motion(spec, *, draft=False, quiet=False):
             raise ValueError("motion must be an object")
         unknown = sorted(set(given) - set(_MOTION_KEYS))
         if unknown:
-            raise ValueError("motion has unknown key(s): " + ", ".join(_redact(repr(key)) for key in unknown)
+            raise ValueError("motion has unknown key(s): " + ", ".join(_shown(key) for key in unknown)
                              + ". Known keys: " + ", ".join(_MOTION_KEYS))
         if "movers" in given:
             listed = given["movers"]
@@ -1050,13 +1109,14 @@ def _signing_date(raw):
 def _declaration_blocks(spec, *, draft=False, quiet=False):
     """Closing blocks for an unsworn declaration, or None when the spec is another document."""
     title, typed, given = spec["title"], spec.get("document_type"), spec.get("declaration")
-    opens = _title_opens_as(title, _DECLARATION_TITLE)
+    opens = (_title_opens_as(title, _DECLARATION_TITLE)
+             or _opens_after_parties(title, _DECLARATION_TITLE, _parties(spec)))
     if typed != "declaration" and given is None and not opens:
         return None
     if typed is not None and typed != "declaration":
         raise ValueError(
             "contradictory spec: " + ("the title opens as a declaration" if opens else "a declaration object is given")
-            + f" but document_type is {_redact(repr(typed))}. Set document_type to \"declaration\", or change the title and "
+            + f" but document_type is {_shown(typed)}. Set document_type to \"declaration\", or change the title and "
               "remove the declaration object if this is another document.")
     if not re.search(r"\bdeclaration\b", title, re.IGNORECASE):
         raise ValueError("contradictory spec: document_type is \"declaration\" or a declaration object is given, but the "
@@ -1075,7 +1135,7 @@ def _declaration_blocks(spec, *, draft=False, quiet=False):
             "references/circuit-court.md, section 3.")
     unknown = sorted(set(given) - set(_DECLARATION_KEYS))
     if unknown:
-        raise ValueError("declaration has unknown key(s): " + ", ".join(_redact(repr(key)) for key in unknown))
+        raise ValueError("declaration has unknown key(s): " + ", ".join(_shown(key) for key in unknown))
     for key in _DECLARATION_STRINGS:
         if given.get(key) is not None and not isinstance(given[key], str):
             raise ValueError(f"declaration.{key} must be a string or null")
@@ -1216,12 +1276,13 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             "classification, which s. 802.04(1) allows only in pleadings other than the complaint. Prepare the complaint "
             "and summons from the court's forms or by hand.")
 
-    typed, folded = spec.get("document_type"), _folded_type(spec)
+    typed, folded = spec.get("document_type"), _named_type(spec)
     if folded in _NAMED_TYPES and typed != folded:
-        raise ValueError(f"document_type must be written exactly as \"{folded}\", in lower case with no spaces around it")
-    if folded == "proposed_order" and spec.get("proposed_order") is not True:
+        raise ValueError(f"document_type must be written exactly as \"{folded}\", in lower case, with an underscore "
+                         "between its words and no spaces around it")
+    if folded in _ORDER_TYPES and spec.get("proposed_order") is not True:
         raise ValueError(
-            "document_type is \"proposed_order\" but \"proposed_order\" is not true, so this would be built as a party's "
+            f"document_type is \"{folded}\" but \"proposed_order\" is not true, so this would be built as a party's "
             "document with a party signature block. The order layout (the larger clearance at the top of page 1 and "
             "no party signature) is selected by \"proposed_order\": true with \"signature\": null. Set them, or change "
             "document_type.")
@@ -1236,7 +1297,7 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
 
     if district_for(spec["county"]) is None:
         # A placeholder county is tolerated only in a draft; a final build always needs a listed county.
-        message = (f"county {_redact(repr(spec['county']))} is not one of the 72 Wisconsin counties listed in Wis. Stat. "
+        message = (f"county {_shown(spec['county'])} is not one of the 72 Wisconsin counties listed in Wis. Stat. "
                    "s. 752.11(1); the caption must name the venue, s. 802.04(1). Give the county's name, for "
                    "example \"La Crosse\" or \"St. Croix\"")
         if not draft:
@@ -1255,6 +1316,13 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
     _declaration_blocks(spec, draft=draft)
     _check_motion(spec, draft=draft)
 
+    # After the motion and declaration checks, which refuse their own contradictions in their own words.
+    if spec.get("proposed_order") is True and spec.get("document_type") is not None and _named_type(spec) not in _ORDER_TYPES:
+        raise ValueError(
+            "contradictory spec: \"proposed_order\" is true, which selects the order layout with no party signature, but "
+            f"document_type is {_shown(spec['document_type'])}. Remove \"proposed_order\" to build that document, or set "
+            "document_type to \"proposed_order\" (or leave it out) to build the order.")
+
     # After the declaration check, so that reserved closing wording in a block that would not print
     # is still refused in the declaration's own words.
     for index, block in enumerate(body):
@@ -1265,6 +1333,9 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
         if kind != "blank" and not block.get("text", "").strip():
             raise ValueError(f"body[{index}] is a {kind} block with no text. Give it a \"text\" value, or use "
                              "{\"type\": \"blank\"} for an empty line.")
+    if not draft and all(block.get("type", "p") == "blank" for block in body):
+        raise ValueError("the body has only blank blocks, so a final build would print the caption and the closing with "
+                         "nothing between them. Add the document's text, or build with --draft.")
 
     if spec.get("appellate"):
         raise ValueError(
@@ -1283,6 +1354,8 @@ def _validate(spec, *, draft=False, protected_info_reviewed=False):
             raise ValueError("signature_in_body is only supported for an affidavit with signature:null")
         return  # The affidavit spec places its affiant signature before the jurat.
     if spec.get("proposed_order"):
+        if isinstance(sig, dict) and isinstance(sig.get("style", "pro_se"), str) and sig.get("style", "pro_se") in _SIGNATURE_KEYS:
+            _unknown_keys(sig, _SIGNATURE_KEYS[sig.get("style", "pro_se")], f"signature ({sig.get('style', 'pro_se')} style)")
         if sig:
             print("note: proposed orders take no signature block; ignoring it.",
                   file=sys.stderr)

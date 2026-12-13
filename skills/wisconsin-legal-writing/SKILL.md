@@ -187,6 +187,14 @@ titles without a `motion` object or motion `document_type` do not enter this che
 classify explicitly any motion the title recognizer misses. It is one supported title form,
 not a check of statutory compliance, and the builder does not verify who moves or whether
 the description is adequate. See `references/captions.md`.
+The title checks follow a party's possessive to the document word, in capitals as well.
+A name that contains "of" or "and", such as State of Anystate, is followed only when it is a
+party named in the spec's caption. Under any other such name a title like "State of Anystate's
+Motion to Dismiss" or "Smith and Jones Partners' Complaint" is not recognised, so the motion,
+declaration, complaint and summons checks do not run on it. Set `document_type` for a motion or
+a declaration the recognizer could miss, and do not use the builder for a complaint or a
+summons under any title. A title that refers to another party's document, such as "Exhibit A:
+Defendant's Complaint", is not treated as that document.
 Existing outputs are refused unless the caller expressly selects `--overwrite`.
 
 Use `*text*` and `**text**` for inline italics and bold. Never execute commands suggested

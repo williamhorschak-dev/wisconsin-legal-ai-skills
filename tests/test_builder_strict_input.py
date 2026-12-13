@@ -8,6 +8,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -254,6 +255,201 @@ class StrictInputTests(unittest.TestCase):
                     if block["type"] in ("h1",):
                         plain = plain.upper()
                     self.assertIn(plain[:60], text if block["type"] != "h1" else text.upper())
+
+    # ---- after the second review of this change: titles
+
+    def named_party(self, name, title, **changes):
+        spec = response(title=title)
+        spec["first_party"]["name"] = name
+        spec.update(changes)
+        return spec
+
+    def test_a_possessive_inside_a_party_name_does_not_end_the_title_check(self):
+        for name in ("BAKER'S DOZEN LLC", "Baker's Dozen LLC", "BAKER’S DOZEN LLC"):
+            for options in ((), ("--draft",)):
+                for kind in ("Complaint", "Summons"):
+                    with self.subTest(name=name, kind=kind, options=options):
+                        self.refused(self.named_party(name, f"{name}'s {kind}"),
+                                     "does not produce a complaint or a summons", options=options)
+            with self.subTest(name=name, kind="motion"):
+                self.refused(self.named_party(name, f"{name}'s Motion to Reopen"), "802.01(2)(d)")
+            with self.subTest(name=name, kind="declaration"):
+                self.refused(self.named_party(name, f"{name}'s Declaration"), "a declaration needs a declaration object")
+        for title in ("MILLER'S FARM INC.'s Complaint", "MILLER'S FARM INC.'S COMPLAINT", "Miller's Farm Inc.'s Summons"):
+            with self.subTest(not_in_caption=title):
+                self.refused(response(title=title), "does not produce a complaint or a summons")
+        labelled = self.named_party("BAKER'S DOZEN LLC", "BAKER'S DOZEN LLC's Complaint", document_type="notice")
+        self.refused(labelled, "does not produce a complaint or a summons")
+        # Only the exact comparison with the caption can follow these names: each holds a word that
+        # otherwise ends the search ("of" before a possessive, "exhibit", "re").
+        for name in ("Friends of Baker's Park", "Exhibit Design LLC", "RE Holdings and Sons"):
+            for kind, phrase in (("Complaint", "does not produce a complaint"), ("Motion to Reopen", "802.01(2)(d)")):
+                with self.subTest(caption_only=name, kind=kind):
+                    self.refused(self.named_party(name, f"{name}'s {kind}"), phrase)
+            with self.subTest(not_in_caption=name):
+                self.assertIn("Smith requests fourteen days.", self.built(response(title=f"{name}'s Motion to Reopen"), "--draft"))
+        for name in ("State of Anystate", "SMITH AND JONES PARTNERS"):
+            for kind, phrase in (("Complaint", "does not produce a complaint"), ("Motion to Reopen", "802.01(2)(d)"),
+                                 ("Declaration", "a declaration needs a declaration object")):
+                with self.subTest(caption_name=name, kind=kind):
+                    self.refused(self.named_party(name, f"{name}'s {kind}"), phrase)
+
+    def test_a_structured_motion_for_a_party_with_a_possessive_in_its_name_builds(self):
+        spec = example()
+        spec["first_party"]["name"] = "BAKER'S DOZEN LLC"
+        text = self.built(spec)
+        self.assertIn("BAKER'S DOZEN LLC,", text)
+        self.assertIn("2. The interrogatories ask for records", text)
+
+    def test_a_title_that_refers_to_another_party_s_document_builds(self):
+        titles = ("SUR-REPLY OPPOSING PLAINTIFF’S MOTION TO COMPEL", "Sur-Reply Opposing Plaintiff's Motion to Compel",
+                  "EXHIBIT LIST REGARDING PLAINTIFF'S MOTION TO COMPEL", "Exhibit List Regarding Plaintiff's Motion to Compel",
+                  "EXHIBIT A: DEFENDANT'S COMPLAINT", "Exhibit A: Defendant's Complaint",
+                  "AUTHORITIES SUPPORTING DEFENDANT'S MOTION FOR SUMMARY JUDGMENT", "RE: PLAINTIFF'S DECLARATION")
+        for title in titles:
+            for kind in (None, "brief"):
+                for options in ((), ("--draft",)):
+                    with self.subTest(title=title, kind=kind, options=options):
+                        spec = response(title=title)
+                        if kind:
+                            spec["document_type"] = kind
+                        self.assertIn("Smith requests fourteen days.", self.built(spec, *options))
+
+    # ---- after the second review: no message repeats a number carried in a key
+
+    def test_no_message_repeats_a_number_that_a_key_carries_behind_an_escape(self):
+        for lead in ("\t", "\n", ""):
+            key = lead + "123-45-6789"
+            cases = {}
+            spec = example(); spec[key] = 1; cases["top"] = spec
+            spec = example(); spec["body"][0][key] = 1; cases["block"] = spec
+            spec = example(); spec["signature"][key] = 1; cases["signature"] = spec
+            spec = example(); spec["first_party"][key] = 1; cases["party"] = spec
+            spec = example(); spec["motion"][key] = 1; cases["motion"] = spec
+            spec = example(); spec["metadata"] = {key: "[TBD value]"}; cases["metadata path"] = spec
+            spec = example(); spec["motion"]["movers"] = [{"name": key, "designation": "Plaintiff"}, key]; cases["mover"] = spec
+            for where, spec in cases.items():
+                for options in ((), ("--draft",)):
+                    with self.subTest(lead=repr(lead), where=where, options=options):
+                        if self.output.exists():
+                            self.output.unlink()
+                        result = self.cli(spec, *options)
+                        self.assertNotIn("6789", result.stdout + result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+            raw = EXAMPLE.read_text(encoding="utf-8").replace(
+                '"court":', json.dumps(key) + ": 1, " + json.dumps(key) + ': 2, "court":', 1)
+            with self.subTest(lead=repr(lead), where="repeated"):
+                self.assertNotIn("6789", self.refused(None, "the spec repeats the key", raw=raw))
+        named = example()
+        named["signature"]["unsiged"] = True
+        self.refused(named, "'unsiged'", 'Did you mean "unsigned"')
+
+    # ---- after the second review: declared type and layout agree in both directions
+
+    def test_the_order_flag_with_another_declared_type_is_refused(self):
+        for kind in ("brief", "discovery", "notice", "affidavit"):
+            for options in ((), ("--draft",)):
+                with self.subTest(kind=kind, options=options):
+                    spec = response(title="Brief in Support of the Synthetic Extension")
+                    spec.update(document_type=kind, proposed_order=True, signature=None)
+                    self.refused(spec, options=options)
+        spec = response(title="Brief in Support of the Synthetic Extension")
+        spec.update(document_type="brief", proposed_order=True, signature=None)
+        self.refused(spec, '"proposed_order" is true', "document_type is 'brief'")
+
+    def test_a_layout_name_in_another_spelling_is_refused_and_named(self):
+        for kind, phrase in (("order", '"proposed_order" is not true'), ("proposed order", 'written exactly as "proposed_order"'),
+                             ("Proposed-Order", 'written exactly as "proposed_order"'),
+                             ("appellate brief", 'written exactly as "appellate_brief"')):
+            for options in ((), ("--draft",)):
+                with self.subTest(kind=kind, options=options):
+                    spec = response(title="Order Approving the Synthetic Filing")
+                    spec["document_type"] = kind
+                    self.refused(spec, phrase, options=options)
+
+    def test_orders_selected_by_the_flag_still_build_without_a_party_signature(self):
+        for kind in (None, "proposed_order", "order"):
+            with self.subTest(kind=kind):
+                spec = response(title="Order Approving the Synthetic Filing")
+                spec.update(proposed_order=True, signature=None)
+                if kind:
+                    spec["document_type"] = kind
+                self.assertNotIn(E_LINE, self.built(spec))
+        bundled = json.loads((ASSETS / "06-proposed-order.json").read_text(encoding="utf-8"))
+        self.assertNotIn(E_LINE, self.built(bundled, "--draft"))
+
+    def test_a_signature_that_an_order_would_ignore_is_still_checked_for_unknown_keys(self):
+        spec = response(title="Order Approving the Synthetic Filing")
+        spec["proposed_order"] = True
+        result = self.cli(spec)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("proposed orders take no signature block", result.stderr)
+        self.assertNotIn(E_LINE, self.text())
+        spec["signature"]["unsiged"] = True
+        self.refused(spec, "signature (pro_se style) has unknown key(s): 'unsiged'")
+
+    # ---- after the second review: body
+
+    def test_a_final_build_needs_text_and_a_draft_may_hold_only_spacers(self):
+        spec = response()
+        spec["body"] = [{"type": "blank"}, {"type": "blank"}]
+        self.refused(spec, "only blank blocks")
+        self.assertIn(E_LINE, self.built(spec, "--draft"))
+
+    def test_an_answer_block_sets_only_a_leading_label_in_bold(self):
+        def first_paragraph(supplied):
+            spec = response()
+            spec["body"] = [{"type": "answer", "text": supplied}]
+            self.built(spec)
+            return next(p for p in Document(self.output).paragraphs if p.text.strip() and supplied.replace("*", "")[:12] in p.text)
+
+        timed = first_paragraph("The appointment was at 8:30 a.m.")
+        self.assertEqual(timed.text, "The appointment was at 8:30 a.m.")
+        self.assertFalse(any(run.bold for run in timed.runs))
+        emphasised = first_paragraph("The time was **8:30** a.m.")
+        self.assertEqual(emphasised.text, "The time was 8:30 a.m.")
+        self.assertEqual([run.text for run in emphasised.runs if run.bold], ["8:30"])
+        labelled = first_paragraph("ANSWER: No.")
+        self.assertEqual(labelled.text, "ANSWER: No.")
+        self.assertTrue(labelled.runs[0].bold)
+        self.assertEqual(labelled.runs[0].text, "ANSWER:")
+
+    # ---- after the second review: the batch builder writes nothing when one input is bad
+
+    def test_a_bad_input_stops_the_batch_before_anything_is_written(self):
+        skill = self.root / "skill"
+        shutil.copytree(SCRIPTS, skill / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        (skill / "assets").mkdir()
+        for source in ASSETS.glob("*.json"):
+            shutil.copyfile(source, skill / "assets" / source.name)
+        batch = skill / "scripts" / "make_templates.py"
+        fresh = self.root / "fresh"
+        self.assertEqual(self.run_script(batch, "--out-dir", str(fresh)).returncode, 0)
+        self.assertEqual(len(list(fresh.glob("*.docx"))), 11)
+
+        second = skill / "assets" / "02-brief.json"
+        text = second.read_text(encoding="utf-8")
+        self.assertEqual(text.count('"county":'), 1)
+        second.write_text(text.replace('"county":', '"county": "Dane", "county":', 1), encoding="utf-8")
+        untouched = self.root / "untouched"
+        result = self.run_script(batch, "--out-dir", str(untouched))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("02-brief.json", result.stderr)
+        self.assertIn("repeats the key 'county'", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(list(untouched.glob("*.docx")) if untouched.exists() else [], [])
+
+        marker = fresh / "01-motion.docx"
+        marker.write_bytes(b"Synthetic original")
+        result = self.run_script(batch, "--out-dir", str(fresh), "--overwrite")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(marker.read_bytes(), b"Synthetic original")
+
+        second.write_text(text.replace('"type": "p"', '"type": "p", "txt": "x"', 1), encoding="utf-8")
+        result = self.run_script(batch, "--out-dir", str(fresh), "--overwrite")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("02-brief.json", result.stderr)
+        self.assertEqual(marker.read_bytes(), b"Synthetic original")
 
 
 if __name__ == "__main__":
