@@ -543,6 +543,9 @@ class StrictInputTests(unittest.TestCase):
         self.refused(response(title="Plaintiff's Counsel's Motion to Withdraw"), "802.01(2)(d)")
         self.refused(response(title="Plaintiff's and Defendant's Declaration"), "a declaration needs a declaration object")
         self.refused(response(title="Plaintiff's and Defendant's Joint Motion to Adjourn"), "802.01(2)(d)")
+        # Joined possessives are read by the second recognizer, which sees the title's own letter case.
+        self.refused(response(title="PLAINTIFF'S AND DEFENDANT'S JOINT MOTION TO ADJOURN"), "802.01(2)(d)")
+        self.refused(response(title="PLAINTIFF\u2019S AND DEFENDANT\u2019S DECLARATION"), "a declaration needs a declaration object")
         self.refused(response(title="PLAINTIFF\u2019S COUNSEL\u2019S MOTION TO WITHDRAW"), "802.01(2)(d)")
 
     # ---- after the verification: no value is printed before it is masked
