@@ -4,25 +4,25 @@
 Every document is built into a temporary folder first. Nothing is written to the output directory
 unless all of them build, so one bad specification cannot leave a partly replaced set.
 
-Writing is per file, not all or nothing. Each replacement is finished beside its target and then
-moved over it, so a failed write leaves that target as it was. If a write fails part way through
-the set, the message names the files already written: the directory then holds a mix of new and
-earlier files.
+Writing is per file, not all or nothing. Each replacement is written to a new file of its own
+beside the target and then moved over it, so a failed write leaves that target, and every other
+file in the directory, as it was. If a write fails part way through the set, the message names
+the files already written: the directory then holds a mix of new and earlier files. If the new
+file cannot be removed after a failure, the message names it.
 """
-import argparse
 import os
 from pathlib import Path
 import sys
 import tempfile
 
-from build_filing import build, load_spec
+from build_filing import _MaskedParser, _redact, build, load_spec
 
 
 def main():
     # A path or name outside the console code page must not turn finished work into a failure.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser = _MaskedParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
@@ -44,29 +44,37 @@ def main():
                 build(load_spec(source), staged, draft=True)
                 built.append((target, staged.read_bytes()))
             except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as exc:
-                parser.exit(2, f"make_templates: {source.name}: {exc}\nmake_templates: nothing was written to {args.out_dir}\n")
+                parser.exit(2, _redact(f"make_templates: {source.name}: {exc}\nmake_templates: nothing was written to {args.out_dir}\n"))
     written = []
     for target, document in built:
-        beside = target.with_name(target.name + ".part")
+        ours = None  # the one file this run created for this target, if any
         try:
             args.out_dir.mkdir(parents=True, exist_ok=True)
             if args.overwrite:
-                with beside.open("wb") as output:
+                # A new file with a name nobody else has, in the target's own folder, so that an
+                # existing "NAME.docx.part" or any other file beside the target is never opened.
+                handle, name = tempfile.mkstemp(prefix=target.name + ".", suffix=".part", dir=target.parent)
+                ours = Path(name)
+                with os.fdopen(handle, "wb") as output:
                     output.write(document)
-                os.replace(beside, target)
+                os.replace(ours, target)
+                ours = None
             else:
                 with target.open("xb") as output:
-                    beside = target  # ours: it did not exist a moment ago
+                    ours = target  # it did not exist a moment ago
                     output.write(document)
+                ours = None
         except OSError as exc:
-            try:
-                beside.unlink()
-            except OSError:
-                pass
+            left = ""
+            if ours is not None:
+                try:
+                    ours.unlink()
+                except OSError as failure:
+                    left = f"make_templates: {ours.name} could not be removed ({failure}); it is an incomplete file\n"
             done = ", ".join(written) or "none"
-            parser.exit(2, f"make_templates: could not write {target.name}: {exc}\n"
-                           f"make_templates: written before this: {done}. The directory may now hold a mix of new and "
-                           "earlier files; run again when the cause is fixed.\n")
+            parser.exit(2, _redact(f"make_templates: could not write {target.name}: {exc}\n" + left
+                                   + f"make_templates: written before this: {done}. The directory may now hold a mix of "
+                                     "new and earlier files; run again when the cause is fixed.\n"))
         written.append(target.name)
         print(target)
 

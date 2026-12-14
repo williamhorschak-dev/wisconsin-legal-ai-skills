@@ -190,8 +190,10 @@ the description is adequate. See `references/captions.md`.
 The title checks read a name in the possessive followed by the document word, in capitals as
 well, and run in addition to the checks that a `motion` or `declaration` object or a declared
 type brings. A name that contains "of" or "and", such as State of Anystate, is followed only
-when it is a party in the spec's caption; under any other such name a title like "State of
-Anystate's Motion to Dismiss" or "Smith and Jones Partners' Complaint" is not recognised. Set
+when it is a party in the spec's caption and the title spells it out in full at its start or
+straight after a colon; under any other such name, or after another opening word such as
+"Joint", a title like "State of Anystate's Motion to Dismiss" or "Smith and Jones Partners'
+Complaint" is not recognised. Set
 `document_type` for a motion or a declaration the recognizer could miss, and do not use the
 builder for a complaint or a summons under any title. A title that refers to a document of a
 party in the caption after a word such as "Opposing", "Regarding" or "Exhibit" is not treated

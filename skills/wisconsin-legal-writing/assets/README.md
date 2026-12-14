@@ -9,9 +9,11 @@ For JSON-backed templates, edit the spec and build into a new directory with
 before replacing bundled assets. Existing outputs need an explicit `--overwrite`. Every
 document is built aside first: if one spec is refused, the message names its file and nothing
 is written to the directory. Writing is then per file, not all or nothing. Each replacement is
-finished beside its target and moved over it, so a failed write leaves that target as it was;
-the message names the files already written, and the directory may then hold a mix of new and
-earlier files.
+written to a new file of its own beside the target, under a name no other file has, and moved
+over the target, so a failed write leaves that target and every other file in the directory as
+they were; the message names the files already written, and the directory may then hold a mix
+of new and earlier files. If the new file cannot be removed after a failure, the message names
+it: it is an incomplete file ending in `.part`, and it is safe to delete.
 
 | File | Use |
 |---|---|
@@ -68,7 +70,8 @@ none. A final build needs at least one block with text; a draft may hold only bl
 An `answer` block sets the words before a first colon in bold when a space or the end of the
 text follows that colon, and otherwise prints the text as given, so the colon in a time such
 as 8:30 is not read as a label. A sentence such as "Two names were given: June and Joan." is
-still set in bold up to its colon. These checks look for text in a block, not for text a
+still set in bold up to its colon. Words before the colon that hold an asterisk, as emphasis
+marks do, are not set in bold for you. These checks look for text in a block, not for text a
 reader can see: a block holding only an invisible character counts as text.
 
 `document_type` may be any name that tells the builder what the document is, such as
@@ -79,8 +82,10 @@ builder refuses a spec whose declared type and layout disagree:
 - `"proposed_order": true` is refused with any other declared type, such as `"brief"`.
 - `"letter"` and `"appellate_brief"` are refused, because the builder prints a circuit court
   caption on everything it builds.
-- A listed name in another spelling, such as `"Motion"`, `"proposed order"` or
-  `"appellate-brief"` with any kind of hyphen, is refused with the spelling to use.
+- A listed name in another spelling is refused with the spelling to use. Only the letters and
+  digits are compared, so `"Motion"`, `"proposed order"`, `"appellate-brief"` with any dash,
+  `"proposed.order"` and `"ProposedOrder"` are all refused. A name written with letters of
+  another alphabet that only look the same is not caught.
 
 A signature supplied with a proposed order is not printed. If it is given it must still be an
 object with a known style and known keys; its contact fields are not required. Use
@@ -108,8 +113,12 @@ Three things are decided by comparing the title with the caption, that is with t
 stops at the edges of words:
 
 1. A party in the caption is followed to the end of its name, whatever words the name holds,
-   when the name begins at the start of the title or straight after a colon:
-   `State of Anystate's Complaint` and `CONFIDENTIAL: State of Anystate's Complaint`.
+   when the title spells the name out in full and the name begins at the start of the title or
+   straight after a colon: `State of Anystate's Complaint` and
+   `CONFIDENTIAL: State of Anystate's Complaint`. After any other opening word the name is not
+   followed: `Joint State of Anystate's Complaint` is not recognised even with that party in
+   the caption. Where one party's name opens with another's, as with `Jordan Reed's Printing
+   LLC` and `Jordan Reed`, the name the title spells out in full is the one that counts.
 2. A party in the caption followed by something that is not this kind of document owns some
    other document: `Defendant's Appendix Accompanying Plaintiff's Motion to Strike` is not a
    motion.
@@ -125,11 +134,17 @@ stops at the edges of words:
 | `Smith and Jones Partners' Motion to Compel` | Jane Q. Example | **Not recognised** |
 | `Withdrawal of Plaintiff's Motion to Compel` | any | Not a motion, and built |
 | `Citizens Against Noise's Complaint` | Jane Q. Example | Refused as a complaint |
-| `Exhibit A: Plaintiff's Complaint` | any | A reference, and built |
+| `Exhibit A: Plaintiff's Complaint` | any, with a Plaintiff | A reference, and built |
 | `Exhibit A: Acme Corp.'s Complaint` | Jane Q. Example | **Refused as a complaint** |
 | `Sur-Reply Opposing Acme Corp.'s Motion to Compel` | Jane Q. Example | **Treated as a motion** |
 | `Excerpts From Plaintiff's Complaint` | any | **Refused as a complaint** |
 | `Brief Regarding Acme Corp.'s Complaint` | any | Built |
+| `Brief Regarding Acme Corp.'s Complaint` | Brief River LLC | Built |
+| `Brief River LLC's Complaint` | Brief River LLC | Refused as a complaint |
+
+"With a Plaintiff" means a caption whose party designations include Plaintiff. Under other
+designations, such as Petitioner and Respondent, `Plaintiff` names nobody in the caption: row 6
+is then a reference to an outsider and is refused as row 7 is.
 
 Two limits follow, and both are deliberate.
 
@@ -145,11 +160,18 @@ Two limits follow, and both are deliberate.
   reference. A reference made in other words is treated as the document itself even for a
   party in the caption (row 9).
 
-**What works for any reference title.** Open the title with one of the document words the
+**What works for a reference title.** Open the title with one of the document words the
 builder knows: `Answer`, `Brief`, `Response`, `Reply`, `Opposition`, `Notice`, `Memorandum`,
-`Objection` or `Stipulation` (row 10). `Exhibit` and the other listed words help only in front
-of a party in the caption. In a draft build a motion or declaration title that is not
-supported only warns; a complaint or summons title is refused in a draft as well.
+`Objection` or `Stipulation` (row 10). That holds when a party's own name opens with the same
+word (row 11), unless the title goes on to spell that party's whole name in the possessive
+before the document word, which makes it that party's document (row 12). `Exhibit` and the
+other listed words help only in front of a party in the caption.
+
+**What a draft build still refuses.** `--draft` turns one of these stops into a warning: a
+motion title with no `motion` object and no declared type that contradicts it. A draft still
+stops for a declaration title with no `declaration` object, for a title that contradicts the
+declared `document_type` (a motion title under `"brief"`), and for a complaint or summons
+title.
 
 The word list is a judgment, not a rule of law.
 

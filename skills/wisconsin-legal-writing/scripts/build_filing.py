@@ -165,6 +165,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 try:
     from docx import Document
@@ -801,11 +802,23 @@ def _without_possessive(bare):
     return bare[:-1].strip(".,:;") if bare.endswith("s'") else bare
 
 
-def _continues_a_caption_name(words, references, openings):
-    """True when the last of these words carry on the opening of a party's name in the caption, and
-    that name begins where a name can begin: at the start of the title or straight after a colon."""
-    return any(name[:size] == tuple(words[-size:]) and len(words) - size in openings
-               for name in references for size in range(1, min(len(words), len(name)) + 1))
+def _inside_caption_names(bares, references, openings):
+    """Positions of the words inside a party's name from the caption, and of the possessive that ends it.
+
+    A name counts only where the title spells it out in full, ends it in the possessive, and begins
+    it where a name can begin: at the start of the title or straight after a colon. A title that
+    merely shares its first word with a party ("Brief Regarding ..." beside Brief River LLC) spells
+    out no name, and a longer name is not cut short by a shorter party that opens the same way.
+    """
+    inside, ends = set(), set()
+    for start in openings:
+        for name in references:
+            end = start + len(name) - 1
+            if (end < len(bares) and _POSSESSIVE.search(bares[end]) and tuple(bares[start:end]) == name[:-1]
+                    and _without_possessive(bares[end]) == name[-1]):
+                inside.update(range(start, end))
+                ends.add(end)
+    return inside, ends
 
 
 def _caption_references(parties):
@@ -843,36 +856,40 @@ def _title_opens_as(title, pattern, parties=()):
     Complaint", "CONFIDENTIAL: Riley's Market LLC's Complaint". Anywhere else it decides, as it
     always has: "Exhibit A: Baker's Dozen LLC's Complaint" and "Excerpts From Baker's Dozen LLC's
     Complaint" are not read as complaints.
-    A document word ends the search, unless the caption shows it to be part of a party's name that
-    begins at the start of the title or straight after a colon.
+    A document word ends the search, unless the title spells out in full a party's name from the
+    caption that holds it, beginning at the start of the title or straight after a colon.
     """
     if pattern.search(title):
         return True
     references = _caption_references(parties)
-    words, seen, openings = title.split(), [], {0}
-    for index, word in enumerate(words):
-        if index >= 6 and not (seen and _continues_a_caption_name(seen, references, openings)):
-            break
-        bare = _bare(word)
-        if not bare:
-            continue
+    words = title.split()
+    tokens = [(position, _bare(word)) for position, word in enumerate(words)]
+    tokens = [(position, bare) for position, bare in tokens if bare]
+    bares = [bare for _, bare in tokens]
+    # A name can begin at the start of the title or straight after a colon: "CONFIDENTIAL:", "Exhibit A:".
+    openings = {0} | {count + 1 for count, (position, bare) in enumerate(tokens)
+                      if words[position].rstrip(".,;").endswith(":") and not _POSSESSIVE.search(bare)}
+    inside, ends = _inside_caption_names(bares, references, openings)
+    seen = []
+    for count, (position, bare) in enumerate(tokens):
+        if position >= 6 and count not in inside and count not in ends:
+            break  # a name is not looked for past the sixth word, unless the caption shows the name runs on
         if not _POSSESSIVE.search(bare):
-            if _DOCUMENT_WORD.match(bare) and not _continues_a_caption_name(seen + [bare], references, openings):
+            if _DOCUMENT_WORD.match(bare) and count not in inside:
                 return False
             seen.append(bare)
-            if word.rstrip(".,;").endswith(":"):
-                openings.add(len(seen))  # "CONFIDENTIAL:" and "Exhibit A:" are followed by the start of a name
             continue
         phrase = tuple(seen + [_without_possessive(bare)])
-        if pattern.search(" ".join(words[index + 1:])):
+        if pattern.search(" ".join(words[position + 1:])):
             return phrase in references or not _introduces_a_reference(phrase, references)
         # This possessive is not followed by the document word. Read on only where that is safe.
-        following = _bare(words[index + 1]) if index + 1 < len(words) else ""
-        if phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
+        following = bares[count + 1] if count + 1 < len(bares) else ""
+        if count in inside:
+            pass  # part of a caption name the title spells out in full, such as "Jordan Reed's Printing LLC"
+        elif phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
             if not (following and _POSSESSIVE.search(following)):
                 return False  # a caption party's other document: "Defendant's Appendix Accompanying ..."
-        elif not _continues_a_caption_name(seen + [bare], references, openings) and (
-                len(seen) not in openings or any(_REFERENCE_WORD.match(earlier) for earlier in seen)):
+        elif count not in openings or any(_REFERENCE_WORD.match(earlier) for earlier in seen):
             return False  # it decides, unless it opens a name where one can begin and no reference word comes first
         seen.append(bare)
     return False
@@ -944,10 +961,22 @@ def _folded_type(spec):
 
 
 def _named_type(spec):
-    """The declared type with spaces and hyphens of any kind read as underscores: "Proposed-Order" names
-    "proposed_order"."""
+    """The listed name a declared type spells, whatever stands between or around its letters.
+
+    Only letters and digits are compared, after compatibility forms such as fullwidth letters are
+    folded: "Proposed-Order", "proposed order", "proposed.order" and "ProposedOrder" all name
+    "proposed_order". No list of dashes is kept, so a dash this code has not heard of is covered
+    too. Any other type comes back with each run of other characters read as one underscore.
+    """
     folded = _folded_type(spec)
-    return re.sub(r"[\s\-\u2010-\u2015\u2212]+", "_", folded) if folded else folded
+    if not folded:
+        return folded
+    compatible = unicodedata.normalize("NFKC", folded).casefold()
+    letters = "".join(character for character in compatible if character.isalnum())
+    for name in _NAMED_TYPES + _ORDER_TYPES:
+        if letters == name.replace("_", ""):
+            return name
+    return re.sub(r"[\W_]+", "_", compatible).strip("_")
 
 
 def _is_complaint_or_summons(spec):
@@ -1586,12 +1615,19 @@ EXAMPLE = {
 }
 
 
+class _MaskedParser(argparse.ArgumentParser):
+    """An argument parser whose own error messages pass through the number mask, like every other message."""
+
+    def error(self, message):
+        super().error(_redact(message))
+
+
 def main():
     # A path or name outside the console code page must not turn finished work into a failure.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = _MaskedParser(description=__doc__, allow_abbrev=False,
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("spec", nargs="?", help="path to the JSON spec")
     ap.add_argument("-o", "--out", help="explicit output .docx path")
     ap.add_argument("--draft", action="store_true", help="allow placeholders and incomplete contact details")
@@ -1632,7 +1668,7 @@ def main():
                     protected_info_reviewed=args.protected_info_reviewed))
         print("Created for review; source verification and rendered layout QA remain required.", file=sys.stderr)
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        ap.exit(2, f"build_filing: {exc}\n")
+        ap.exit(2, _redact(f"build_filing: {exc}\n"))
 
 
 if __name__ == "__main__":

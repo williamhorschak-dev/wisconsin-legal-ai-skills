@@ -5,6 +5,7 @@ and say nothing about what any court requires.
 """
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 from docx import Document
 
@@ -635,8 +637,14 @@ class StrictInputTests(unittest.TestCase):
 
     # ---- after the verification: the batch builder and its destination
 
+    def kept(self, path, content):
+        self.assertTrue(path.is_file(), f"{path.name} is gone")
+        self.assertEqual(path.read_bytes(), content, path.name)
+
     def skill_copy(self):
         skill = self.root / "skill"
+        if skill.exists():
+            return skill
         shutil.copytree(SCRIPTS, skill / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         (skill / "assets").mkdir()
         for source in ASSETS.glob("*.json"):
@@ -724,6 +732,225 @@ class StrictInputTests(unittest.TestCase):
         self.assertEqual((target / names[-1]).read_bytes(), b"Synthetic original " + names[-1].encode())
         self.assertEqual((target / names[0]).read_bytes()[:2], b"PK")
         self.assertEqual(sorted(path.name for path in target.iterdir()), names)
+
+    # ---- after the final verification: caption names that overlap, or that open like a document word
+
+    def two_parties(self, first, second, title, **changes):
+        spec = response(title=title)
+        spec["first_party"]["name"] = first
+        spec["second_party"]["name"] = second
+        spec.update(changes)
+        return spec
+
+    def test_a_shorter_caption_name_does_not_hide_a_longer_one(self):
+        longer, shorter = "Jordan Reed\u2019s Printing LLC", "Jordan Reed"
+        for first, second in ((longer, shorter), (shorter, longer)):
+            for kind, phrase in self.KINDS:
+                with self.subTest(first=first, kind=kind):
+                    self.refused(self.two_parties(first, second, f"{longer}\u2019s {kind}"), phrase)
+            with self.subTest(first=first, draft=True):
+                self.refused(self.two_parties(first, second, f"{longer}\u2019s Complaint"),
+                             "does not produce a complaint or a summons", options=("--draft",))
+            with self.subTest(first=first, labelled="notice"):
+                self.refused(self.two_parties(first, second, f"{longer}\u2019s Complaint", document_type="notice"),
+                             "does not produce a complaint or a summons")
+            with self.subTest(first=first, shorter_party_direct=True):
+                self.refused(self.two_parties(first, second, "Jordan Reed's Complaint"), "does not produce a complaint or a summons")
+            for title in ("Jordan Reed's Appendix Accompanying Jordan Reed's Printing LLC's Motion to Strike",
+                          "Sur-Reply Opposing Jordan Reed's Printing LLC's Motion to Compel",
+                          "Jordan Reed's Printing Records"):
+                with self.subTest(first=first, builds=title):
+                    self.assertIn("Smith requests fourteen days.", self.built(self.two_parties(first, second, title)))
+
+    def test_a_caption_name_that_opens_like_a_document_word_does_not_capture_a_reference(self):
+        for word in ("Answer", "Brief", "Response", "Reply", "Opposition", "Notice", "Memorandum", "Objection", "Stipulation"):
+            party = f"{word} River LLC"
+            for kind, phrase in self.KINDS:
+                with self.subTest(word=word, kind=kind, reference=True):
+                    spec = self.named_party(party, f"{word} Regarding Willow Corp.'s {kind}")
+                    self.assertIn("Smith requests fourteen days.", self.built(spec))
+                with self.subTest(word=word, kind=kind, direct=True):
+                    self.refused(self.named_party(party, f"{party}'s {kind}"), phrase)
+        typed = self.named_party("Brief River LLC", "Brief Regarding Willow Corp.'s Complaint", document_type="brief")
+        self.assertIn("Smith requests fourteen days.", self.built(typed))
+        self.assertIn("Smith requests fourteen days.", self.built(typed, "--draft"))
+
+    def test_a_long_caption_name_is_followed_to_its_end(self):
+        name = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda"
+        for kind, phrase in self.KINDS:
+            with self.subTest(kind=kind):
+                self.refused(self.named_party(name, f"{name}'s {kind}"), phrase)
+        self.assertIn("Smith requests fourteen days.", self.built(response(title=f"{name}'s Response")))
+
+    def test_each_reference_word_marks_a_reference_to_a_caption_party(self):
+        for word in ("Regarding", "Concerning", "Opposing", "Supporting", "Addressing", "Against", "About", "Re",
+                     "Exhibit", "Exhibits", "Sur-Reply", "Surreply"):
+            with self.subTest(word=word):
+                self.assertIn("Smith requests fourteen days.", self.built(response(title=f"Index {word} Plaintiff's Complaint")))
+        self.refused(response(title="Index Quoting Plaintiff's Complaint"), "does not produce a complaint or a summons")
+
+    # ---- after the final verification: layout names, ignored signatures, messages, drafts
+
+    def test_a_layout_name_written_with_any_dash_or_space_is_refused(self):
+        dashes = ("-", " ", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212", "\ufe58", "\ufe63", "\uff0d",
+                  "\u00ad", "\u200b", "\u2043", ".", "/", "", " - ")
+        for dash in dashes:
+            for left, right in (("proposed", "order"), ("appellate", "brief")):
+                for options in ((), ("--draft",)):
+                    with self.subTest(dash=dash.encode("unicode_escape").decode(), name=left, options=options):
+                        spec = response(title="Report on the Synthetic Filing")
+                        spec["document_type"] = left + dash + right
+                        self.refused(spec, f'written exactly as "{left}_{right}"', options=options)
+        for spelling, message in (("\uff4f\uff52\uff44\uff45\uff52", '"proposed_order" is not true'),
+                                  ("ORDER.", '"proposed_order" is not true'), ("-letter-", 'written exactly as "letter"'),
+                                  ("Appellate_Brief", 'written exactly as "appellate_brief"')):
+            with self.subTest(spelling=spelling.encode("unicode_escape").decode()):
+                spec = response(title="Report on the Synthetic Filing")
+                spec["document_type"] = spelling
+                self.refused(spec, message)
+        for custom_type in ("status-report", "status\u2212report", "reorder", "border_notice"):
+            with self.subTest(custom_type=custom_type.encode("unicode_escape").decode()):
+                custom = response(title="Status Report on the Synthetic Filing")
+                custom["document_type"] = custom_type
+                self.assertIn(E_LINE, self.built(custom))
+
+    def test_an_ignored_order_signature_with_no_style_is_still_checked_for_keys(self):
+        spec = response(title="Order Approving the Synthetic Filing")
+        spec.update(proposed_order=True, signature={"name": "Jane Q. Example", "unsgned": True})
+        self.refused(spec, "signature (pro_se style) has unknown key(s): 'unsgned'")
+
+    def test_argument_and_path_errors_do_not_repeat_a_number(self):
+        source = self.root / "spec.json"
+        source.write_text(json.dumps(example()), encoding="utf-8")
+        typo = self.run_script(SCRIPT, str(source), "-o", str(self.output), "--distrikt", "123-45-6789")
+        self.assertEqual(typo.returncode, 2)
+        self.assertNotIn("6789", typo.stdout + typo.stderr)
+        self.assertIn("--distrikt", typo.stderr)
+        self.assertFalse(self.output.exists())
+        batch = self.run_script(SCRIPT.with_name("make_templates.py"), "--out-dir", str(self.root / "batch"),
+                                "--owerwrite", "123-45-6789")
+        self.assertEqual(batch.returncode, 2)
+        self.assertNotIn("6789", batch.stdout + batch.stderr)
+        self.assertIn("--owerwrite", batch.stderr)
+        self.assertFalse((self.root / "batch").exists())
+        missing = self.run_script(SCRIPT, str(self.root / "123-45-6789.json"), "-o", str(self.output))
+        self.assertEqual(missing.returncode, 2)
+        self.assertNotIn("6789", missing.stdout + missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+        occupied = self.root / "123-45-6789.docx"
+        occupied.write_bytes(b"Synthetic original")
+        kept = self.run_script(SCRIPT, str(source), "-o", str(occupied))
+        self.assertEqual(kept.returncode, 2)
+        self.assertNotIn("6789", kept.stdout + kept.stderr)
+        self.assertIn("refusing to overwrite", kept.stderr)
+        self.assertEqual(occupied.read_bytes(), b"Synthetic original")
+
+    def test_what_a_draft_warns_about_and_what_it_still_refuses(self):
+        untyped = self.cli(response(title="Plaintiff's Motion to Compel"), "--draft")
+        self.assertEqual(untyped.returncode, 0, untyped.stderr)
+        self.assertIn("warning: draft motion", untyped.stderr)
+        self.refused(response(title="Plaintiff's Declaration"), "a declaration needs a declaration object", options=("--draft",))
+        contradictory = response(title="Plaintiff's Motion to Compel")
+        contradictory["document_type"] = "brief"
+        self.refused(contradictory, "document_type is 'brief'", options=("--draft",))
+
+    # ---- after the final verification: the batch builder and the files beside its targets
+
+    def word_parts(self, path):
+        self.assertTrue(path.is_file() and zipfile.is_zipfile(path), f"{path.name} is not a complete Word file")
+        with zipfile.ZipFile(path) as archive:
+            self.assertIsNone(archive.testzip())
+            return {name: hashlib.sha256(archive.read(name)).hexdigest() for name in archive.namelist() if name.startswith("word/")}
+
+    def test_an_overwrite_leaves_eleven_whole_documents_and_every_other_file_alone(self):
+        skill = self.skill_copy()
+        batch = skill / "scripts" / "make_templates.py"
+        fresh, target = self.root / "fresh", self.root / "out"
+        self.assertEqual(self.run_script(batch, "--out-dir", str(fresh)).returncode, 0)
+        names = sorted(path.name for path in fresh.glob("*.docx"))
+        self.assertEqual(len(names), 11)
+        target.mkdir()
+        others = {}
+        for name in names:
+            (target / name).write_bytes(b"Synthetic original " + name.encode())
+            for other in (name + ".part", "." + name + ".part", name + ".tmp"):
+                others[other] = b"Unrelated file beside " + other.encode()
+        others["notes.txt"] = b"Unrelated notes"
+        for other, content in others.items():
+            (target / other).write_bytes(content)
+        result = self.run_script(batch, "--out-dir", str(target), "--overwrite")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in names:
+            with self.subTest(document=name):
+                self.assertEqual(self.word_parts(target / name), self.word_parts(fresh / name))
+        for other, content in others.items():
+            with self.subTest(beside=other):
+                self.kept(target / other, content)
+        self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(names + list(others)))
+
+    def failing_batch(self, blocked_index, *, deny_cleanup=False):
+        """Overwrite eleven marked files, failing the replacement of one of them inside the batch builder."""
+        skill = self.skill_copy()
+        batch = skill / "scripts" / "make_templates.py"
+        fresh, target = self.root / "fresh", self.root / f"out-{blocked_index}-{deny_cleanup}"
+        if not fresh.exists():
+            self.assertEqual(self.run_script(batch, "--out-dir", str(fresh)).returncode, 0)
+        names = sorted(path.name for path in fresh.glob("*.docx"))
+        target.mkdir()
+        beside = {}
+        for name in names:
+            (target / name).write_bytes(b"Synthetic original " + name.encode())
+            beside[name + ".part"] = b"Unrelated file beside " + name.encode()
+            (target / (name + ".part")).write_bytes(beside[name + ".part"])
+        driver = self.root / "fail_one.py"
+        driver.write_text(
+            "import os, pathlib, runpy, sys\n"
+            "real_replace, real_unlink, blocked, deny = os.replace, pathlib.Path.unlink, sys.argv[1], sys.argv[2] == 'deny'\n"
+            "def failing(source, destination, *a, **k):\n"
+            "    if str(destination).endswith(blocked):\n"
+            "        raise OSError(28, 'No space left on device (injected)')\n"
+            "    return real_replace(source, destination, *a, **k)\n"
+            "def unlink(self, *a, **k):\n"
+            "    if deny:\n"
+            "        raise OSError(13, 'Permission denied (injected)')\n"
+            "    return real_unlink(self, *a, **k)\n"
+            "os.replace, pathlib.Path.unlink = failing, unlink\n"
+            "script = sys.argv[3]\n"
+            "sys.path.insert(0, os.path.dirname(script))\n"
+            "sys.argv = [script] + sys.argv[4:]\n"
+            "runpy.run_path(script, run_name='__main__')\n", encoding="utf-8")
+        result = self.run_script(driver, names[blocked_index], "deny" if deny_cleanup else "allow", str(batch),
+                                 "--out-dir", str(target), "--overwrite")
+        return result, names, fresh, target, beside
+
+    def test_a_failed_replacement_at_the_first_a_middle_and_the_last_target(self):
+        for blocked_index in (0, 5, 10):
+            with self.subTest(blocked=blocked_index):
+                result, names, fresh, target, beside = self.failing_batch(blocked_index)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn(names[blocked_index], result.stderr)
+                for position, name in enumerate(names):
+                    if position < blocked_index:
+                        self.assertEqual(self.word_parts(target / name), self.word_parts(fresh / name))
+                        self.assertIn(name, result.stderr)
+                    else:
+                        self.kept(target / name, b"Synthetic original " + name.encode())
+                for other, content in beside.items():
+                    self.kept(target / other, content)
+                self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(names + list(beside)))
+
+    def test_a_cleanup_that_fails_is_reported_with_the_file_left_behind(self):
+        result, names, fresh, target, beside = self.failing_batch(5, deny_cleanup=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        left = sorted(set(path.name for path in target.iterdir()) - set(names) - set(beside))
+        self.assertEqual(len(left), 1, left)
+        self.assertIn(left[0], result.stderr)
+        self.assertIn("could not be removed", result.stderr)
+        for other, content in beside.items():
+            self.kept(target / other, content)
+        self.kept(target / names[5], b"Synthetic original " + names[5].encode())
 
 
 if __name__ == "__main__":
