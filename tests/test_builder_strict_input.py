@@ -772,9 +772,11 @@ class StrictInputTests(unittest.TestCase):
                     self.assertIn("Smith requests fourteen days.", self.built(spec))
                 with self.subTest(word=word, kind=kind, direct=True):
                     self.refused(self.named_party(party, f"{party}'s {kind}"), phrase)
-        # The name counts only in the possessive: here it is followed by a noun, and the document word still decides.
-        self.assertIn("Smith requests fourteen days.", self.built(
-            self.named_party("Brief River LLC", "Brief River LLC Statement Regarding Willow Corp.'s Complaint")))
+        # The name counts only in the possessive: here it is not, and the document word that opens the title still decides.
+        for party, title in (("Brief River LLC", "Brief River LLC Regarding Willow's Complaint"),
+                             ("Notice Works LLC", "Notice Works LLC Regarding Willow's Motion to Compel")):
+            with self.subTest(name_not_in_the_possessive=title):
+                self.assertIn("Smith requests fourteen days.", self.built(self.named_party(party, title)))
         # A stated limit: the same name outside the caption is not recognised as the filer.
         self.assertIn("Smith requests fourteen days.", self.built(response(title="Brief River LLC's Complaint")))
         typed = self.named_party("Brief River LLC", "Brief Regarding Willow Corp.'s Complaint", document_type="brief")
