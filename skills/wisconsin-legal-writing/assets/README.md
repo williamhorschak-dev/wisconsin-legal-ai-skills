@@ -12,8 +12,10 @@ is written to the directory. Writing is then per file, not all or nothing. Each 
 written to a new file of its own beside the target, under a name no other file has, and moved
 over the target, so a failed write leaves that target and every other file in the directory as
 they were; the message names the files already written, and the directory may then hold a mix
-of new and earlier files. If the new file cannot be removed after a failure, the message names
-it: it is an incomplete file ending in `.part`, and it is safe to delete.
+of new and earlier files. If the file being written cannot be removed after a failure, the
+message names it. With `--overwrite` that is the run's own file, whose name ends in `.part`;
+without it, it is the new document itself. Either is incomplete: delete it before running
+again.
 
 | File | Use |
 |---|---|
@@ -149,7 +151,9 @@ is then a reference to an outsider and is refused as row 7 is.
 Two limits follow, and both are deliberate.
 
 - **A name with "of" or "and" that is not in the caption is not recognised** (rows 2 and 3).
-  Without the caption the builder cannot tell those rows from row 4. For a motion or a
+  Without the caption the builder cannot tell those rows from row 4. The same holds for a name
+  that opens with one of the document words listed below and is not in the caption: beside an
+  unrelated caption, `Brief River LLC's Complaint` is not recognised. For a motion or a
   declaration by such a party, set `document_type` so the check runs. Do not use the builder
   for a complaint or a summons under any title.
 - **A reference is recognised reliably only in front of a party in the caption.** The listed

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -771,6 +772,8 @@ class StrictInputTests(unittest.TestCase):
                     self.assertIn("Smith requests fourteen days.", self.built(spec))
                 with self.subTest(word=word, kind=kind, direct=True):
                     self.refused(self.named_party(party, f"{party}'s {kind}"), phrase)
+        # A stated limit: the same name outside the caption is not recognised as the filer.
+        self.assertIn("Smith requests fourteen days.", self.built(response(title="Brief River LLC's Complaint")))
         typed = self.named_party("Brief River LLC", "Brief Regarding Willow Corp.'s Complaint", document_type="brief")
         self.assertIn("Smith requests fourteen days.", self.built(typed))
         self.assertIn("Smith requests fourteen days.", self.built(typed, "--draft"))
@@ -892,6 +895,8 @@ class StrictInputTests(unittest.TestCase):
         for name in names:
             with self.subTest(document=name):
                 self.assertEqual(self.word_parts(target / name), self.word_parts(fresh / name))
+                # A replaced document has the permissions of a newly written one, not an owner-only file's.
+                self.assertEqual(stat.S_IMODE((target / name).stat().st_mode), stat.S_IMODE((fresh / name).stat().st_mode))
         for other, content in others.items():
             with self.subTest(beside=other):
                 self.kept(target / other, content)

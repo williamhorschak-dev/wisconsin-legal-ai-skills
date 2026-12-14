@@ -189,7 +189,8 @@ not a check of statutory compliance, and the builder does not verify who moves o
 the description is adequate. See `references/captions.md`.
 The title checks read a name in the possessive followed by the document word, in capitals as
 well, and run in addition to the checks that a `motion` or `declaration` object or a declared
-type brings. A name that contains "of" or "and", such as State of Anystate, is followed only
+type brings. A name that contains "of" or "and", such as State of Anystate, or that opens with
+a document word, such as Brief River LLC, is followed only
 when it is a party in the spec's caption and the title spells it out in full at its start or
 straight after a colon; under any other such name, or after another opening word such as
 "Joint", a title like "State of Anystate's Motion to Dismiss" or "Smith and Jones Partners'

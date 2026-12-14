@@ -12,10 +12,28 @@ file cannot be removed after a failure, the message names it.
 """
 import os
 from pathlib import Path
+import secrets
 import sys
 import tempfile
 
 from build_filing import _MaskedParser, _redact, build, load_spec
+
+
+def _new_file_beside(target):
+    """Create a new file beside the target and return its path and its open handle.
+
+    The open is exclusive: it fails rather than open a file that is already there, so no file in
+    the directory is ever opened that this run did not create. The name carries random characters
+    so that it does not collide in practice. The file gets the permissions any newly written
+    document gets, which a file from tempfile.mkstemp would not.
+    """
+    for _ in range(100):
+        candidate = target.with_name(f"{target.name}.{secrets.token_hex(8)}.part")
+        try:
+            return candidate, candidate.open("xb")
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"no unused temporary name beside {target.name}")
 
 
 def main():
@@ -51,11 +69,10 @@ def main():
         try:
             args.out_dir.mkdir(parents=True, exist_ok=True)
             if args.overwrite:
-                # A new file with a name nobody else has, in the target's own folder, so that an
-                # existing "NAME.docx.part" or any other file beside the target is never opened.
-                handle, name = tempfile.mkstemp(prefix=target.name + ".", suffix=".part", dir=target.parent)
-                ours = Path(name)
-                with os.fdopen(handle, "wb") as output:
+                # A new file of this run's own, so that an existing "NAME.docx.part" or any other
+                # file beside the target is never opened.
+                ours, output = _new_file_beside(target)
+                with output:
                     output.write(document)
                 os.replace(ours, target)
                 ours = None
