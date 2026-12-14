@@ -1082,6 +1082,18 @@ class StrictInputTests(unittest.TestCase):
         self.refused(self.two_parties("Pat's Complaint Desk", "Pat", "COPY: Pat's Complaint Desk's Declaration"),
                      "a declaration needs a declaration object")
 
+    def test_a_reference_can_name_a_party_with_an_internal_possessive_and_document_word(self):
+        for name in ("Ari's Motion Graphics LLC", "Jai's Complaint Desk", "Ellis's Declaration Services"):
+            for lead in ("Index Regarding", "Sur-Reply Opposing", "Exhibit B"):
+                with self.subTest(name=name, lead=lead):
+                    spec = self.named_party(name, f"{lead} {name}'s Notice")
+                    self.assertIn("Smith requests fourteen days.", self.built(spec))
+            self.refused(self.named_party(name, f"{name}'s Complaint"), self.KINDS[0][1])
+        # Neither a partial match nor an unrelated name makes an outsider a caption party.
+        for title in ("Index Regarding Ari's Motion to Compel", "Index Regarding Morgan's Motion to Strike"):
+            with self.subTest(outsider=title):
+                self.refused(self.named_party("Ari's Motion Graphics LLC", title), "802.01(2)(d)")
+
     def test_caption_names_and_status_colons_are_checked_together(self):
         for label in ("COPY : ", "FILED:", "FOR REVIEW: ", "DRAFT: COPY: "):
             with self.subTest(label=label):

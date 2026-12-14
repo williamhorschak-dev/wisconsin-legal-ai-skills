@@ -815,8 +815,7 @@ def _without_possessive(bare):
 def _inside_caption_names(bares, references, openings):
     """Positions of the words inside a party's name from the caption, and of the possessive that ends it.
 
-    A name counts only where the title spells it out in full, ends it in the possessive, and begins
-    it where a name can begin: at the start of the title or straight after a colon. A title that
+    Match a name only at the supplied positions, in full and ending in the possessive. A title that
     merely shares its first word with a party ("Brief Regarding ..." beside Brief River LLC) spells
     out no name, and a longer name is not cut short by a shorter party that opens the same way.
     """
@@ -886,6 +885,14 @@ def _title_opens_as(title, pattern, parties=()):
     openings = {0} | {count + 1 for count, (position, bare) in enumerate(tokens)
                       if words[position].rstrip(".,;").endswith(":") and not _POSSESSIVE.search(bare)}
     inside, ends = _inside_caption_names(bares, references, openings)
+    # A reference can mention a whole caption name without a colon. In "Index Regarding
+    # Ari's Motion Graphics LLC's Notice", the first possessive does not introduce a motion.
+    # Skip only internal possessives here. Do not add positions where a direct title can start.
+    for i, word in enumerate(bares):
+        if _REFERENCE_WORD.match(word):
+            mentioned, _ = _inside_caption_names(bares, references, range(i + 1, len(bares)))
+            inside.update(j for j in mentioned if _POSSESSIVE.search(bares[j]))
+            break
     # A document word can itself be part of the name, including at the very start
     # ("Motion Graphics LLC's Notice") or after a possessive ("Ari's Motion Graphics").
     if 0 not in inside and 0 not in ends and pattern.search(title):

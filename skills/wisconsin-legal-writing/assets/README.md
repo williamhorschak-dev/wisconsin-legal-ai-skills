@@ -135,6 +135,8 @@ stops at the edges of words:
    `against`, `about`, `re`, `exhibit` or `sur-reply` in front of a party in the caption marks a
    reference: `Sur-Reply Opposing Plaintiff's Motion to Compel` and
    `Exhibit A: Defendant's Complaint` are not treated as that motion or that complaint.
+   In `Index Regarding Ari's Motion Graphics LLC's Notice`, the builder follows the whole
+   caption name past `Ari's` so it does not mistake the reference for a motion.
 
 | Title | First party in the caption | Result |
 |---|---|---|
