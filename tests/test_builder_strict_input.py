@@ -772,11 +772,24 @@ class StrictInputTests(unittest.TestCase):
                     self.assertIn("Smith requests fourteen days.", self.built(spec))
                 with self.subTest(word=word, kind=kind, direct=True):
                     self.refused(self.named_party(party, f"{party}'s {kind}"), phrase)
+        # The name counts only in the possessive: here it is followed by a noun, and the document word still decides.
+        self.assertIn("Smith requests fourteen days.", self.built(
+            self.named_party("Brief River LLC", "Brief River LLC Statement Regarding Willow Corp.'s Complaint")))
         # A stated limit: the same name outside the caption is not recognised as the filer.
         self.assertIn("Smith requests fourteen days.", self.built(response(title="Brief River LLC's Complaint")))
         typed = self.named_party("Brief River LLC", "Brief Regarding Willow Corp.'s Complaint", document_type="brief")
         self.assertIn("Smith requests fourteen days.", self.built(typed))
         self.assertIn("Smith requests fourteen days.", self.built(typed, "--draft"))
+
+    def test_an_abbreviated_caption_party_is_recognised_in_a_reference(self):
+        for caption in ("Northlight Corp.", "Northlight Corp", "NORTHLIGHT CORP."):
+            for title in ("Exhibit C: Northlight Corp.'s Complaint", "Sur-Reply Opposing Northlight Corp.\u2019s Motion to Compel",
+                          "Index Regarding NORTHLIGHT CORP.'S DECLARATION"):
+                with self.subTest(caption=caption, title=title):
+                    self.assertIn("Smith requests fourteen days.", self.built(self.named_party(caption, title)))
+            with self.subTest(caption=caption, direct=True):
+                self.refused(self.named_party(caption, "Northlight Corp.'s Complaint"), "does not produce a complaint or a summons")
+        self.refused(response(title="Exhibit C: Northlight Corp.'s Complaint"), "does not produce a complaint or a summons")
 
     def test_a_long_caption_name_is_followed_to_its_end(self):
         name = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda"
@@ -906,7 +919,7 @@ class StrictInputTests(unittest.TestCase):
         """Overwrite eleven marked files, failing the replacement of one of them inside the batch builder."""
         skill = self.skill_copy()
         batch = skill / "scripts" / "make_templates.py"
-        fresh, target = self.root / "fresh", self.root / f"out-{blocked_index}-{deny_cleanup}"
+        fresh, target = self.root / "fresh", self.root / f"123-45-6789 out {blocked_index} {deny_cleanup}"
         if not fresh.exists():
             self.assertEqual(self.run_script(batch, "--out-dir", str(fresh)).returncode, 0)
         names = sorted(path.name for path in fresh.glob("*.docx"))
@@ -922,7 +935,7 @@ class StrictInputTests(unittest.TestCase):
             "real_replace, real_unlink, blocked, deny = os.replace, pathlib.Path.unlink, sys.argv[1], sys.argv[2] == 'deny'\n"
             "def failing(source, destination, *a, **k):\n"
             "    if str(destination).endswith(blocked):\n"
-            "        raise OSError(28, 'No space left on device (injected)')\n"
+            "        raise OSError(28, 'No space left on device (injected)', str(destination))\n"
             "    return real_replace(source, destination, *a, **k)\n"
             "def unlink(self, *a, **k):\n"
             "    if deny:\n"
@@ -944,6 +957,8 @@ class StrictInputTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertIn(names[blocked_index], result.stderr)
+                self.assertIn("(injected)", result.stderr)
+                self.assertNotIn("6789", result.stderr)  # the failed path holds the folder's name
                 for position, name in enumerate(names):
                     if position < blocked_index:
                         self.assertEqual(self.word_parts(target / name), self.word_parts(fresh / name))

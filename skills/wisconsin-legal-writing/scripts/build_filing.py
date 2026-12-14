@@ -966,7 +966,7 @@ def _named_type(spec):
     Only letters and digits are compared, after compatibility forms such as fullwidth letters are
     folded: "Proposed-Order", "proposed order", "proposed.order" and "ProposedOrder" all name
     "proposed_order". No list of dashes is kept, so a dash this code has not heard of is covered
-    too. Any other type comes back with each run of other characters read as one underscore.
+    too. Any other type comes back as it was given, trimmed and in lower case.
     """
     folded = _folded_type(spec)
     if not folded:
@@ -976,7 +976,7 @@ def _named_type(spec):
     for name in _NAMED_TYPES + _ORDER_TYPES:
         if letters == name.replace("_", ""):
             return name
-    return re.sub(r"[\W_]+", "_", compatible).strip("_")
+    return folded
 
 
 def _is_complaint_or_summons(spec):
