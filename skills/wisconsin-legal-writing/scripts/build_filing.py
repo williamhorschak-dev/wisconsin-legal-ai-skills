@@ -744,6 +744,16 @@ def _redact(text):
     return "".join(chars)
 
 
+def _error_text(exc):
+    """Mask raw paths before their quoted form can hide a number behind a backslash escape."""
+    message = str(exc)
+    if isinstance(exc, OSError):
+        for path in (exc.filename, exc.filename2):
+            if isinstance(path, str):
+                message = message.replace(repr(path), repr(_redact(path)))
+    return _redact(message)
+
+
 def _luhn(digits):
     total = 0
     for index, char in enumerate(reversed(digits)):
@@ -821,12 +831,17 @@ def _inside_caption_names(bares, references, openings):
     return inside, ends
 
 
+def _colon_spacing(text):
+    """Compare 'COPY : Smith' and 'COPY:Smith' as 'COPY: Smith' without editing the printed title."""
+    return ": ".join(part.strip() for part in text.split(":")) if ":" in text else text
+
+
 def _caption_references(parties):
     """Each way a party in the caption can be named, as word tuples: name, designation, designation and name."""
     found = set()
     for name, designation in parties:
-        named = tuple(word for word in map(_bare, name.split()) if word)
-        role = tuple(word for word in map(_bare, designation.split()) if word)
+        named = tuple(word for word in map(_bare, _colon_spacing(name).split()) if word)
+        role = tuple(word for word in map(_bare, _colon_spacing(designation).split()) if word)
         found.update(words for words in (named, role, role + named) if words)
     return found
 
@@ -859,8 +874,9 @@ def _title_opens_as(title, pattern, parties=()):
     A document word ends the search, unless the title spells out in full a party's name from the
     caption that holds it, beginning at the start of the title or straight after a colon.
     """
-    if pattern.search(title):
-        return True
+    title = _colon_spacing(title)
+    # The 'for' in a leading review label is not the 'for' in a reference title.
+    title = re.sub(r"^for\s+review:\s*", "", title, flags=re.IGNORECASE)
     references = _caption_references(parties)
     words = title.split()
     tokens = [(position, _bare(word)) for position, word in enumerate(words)]
@@ -870,12 +886,21 @@ def _title_opens_as(title, pattern, parties=()):
     openings = {0} | {count + 1 for count, (position, bare) in enumerate(tokens)
                       if words[position].rstrip(".,;").endswith(":") and not _POSSESSIVE.search(bare)}
     inside, ends = _inside_caption_names(bares, references, openings)
+    # A document word can itself be part of the name, including at the very start
+    # ("Motion Graphics LLC's Notice") or after a possessive ("Ari's Motion Graphics").
+    if 0 not in inside and 0 not in ends and pattern.search(title):
+        return True
+    if _opens_after_parties(title, pattern, parties, references, {tokens[i][0] for i in inside}):
+        return True
     seen = []
     for count, (position, bare) in enumerate(tokens):
         if position >= 6 and count not in inside and count not in ends:
             break  # a name is not looked for past the sixth word, unless the caption shows the name runs on
+        if count in inside:
+            seen.append(bare)
+            continue
         if not _POSSESSIVE.search(bare):
-            if _DOCUMENT_WORD.match(bare) and count not in inside:
+            if _DOCUMENT_WORD.match(bare):
                 return False
             seen.append(bare)
             continue
@@ -884,9 +909,7 @@ def _title_opens_as(title, pattern, parties=()):
             return phrase in references or not _introduces_a_reference(phrase, references)
         # This possessive is not followed by the document word. Read on only where that is safe.
         following = bares[count + 1] if count + 1 < len(bares) else ""
-        if count in inside:
-            pass  # part of a caption name the title spells out in full, such as "Jordan Reed's Printing LLC"
-        elif phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
+        if phrase in references or any(phrase[-size:] in references for size in range(1, len(phrase))):
             if not (following and _POSSESSIVE.search(following)):
                 return False  # a caption party's other document: "Defendant's Appendix Accompanying ..."
         elif count not in openings or any(_REFERENCE_WORD.match(earlier) for earlier in seen):
@@ -914,14 +937,13 @@ _TITLE_STOP = re.compile(r"^(?:answer|motion|brief|response|reply|opposition|not
 
 
 
-def _opens_after_parties(title, pattern, parties):
+def _opens_after_parties(title, pattern, parties, references, inside):
     """A second recognizer, used in addition to _title_opens_as and never instead of it.
 
     It follows joined possessives ("Plaintiff's and Defendant's Joint ...") and a possessive phrase
     containing "of" or "and" when that phrase is a party's name in the spec, so "State of Anystate's
     Motion" opens as a motion for that party and "Withdrawal of Plaintiff's Motion" does not.
     """
-    references = _caption_references(parties)
     names = {_fold(text) for name, designation in parties for text in (name, designation, f"{designation} {name}")}
     words = title.split()
     start = index = 0
@@ -930,7 +952,7 @@ def _opens_after_parties(title, pattern, parties):
         if _TITLE_STOP.match(word):
             return False
         index += 1
-        if not _POSSESSIVE.search(word):
+        if index - 1 in inside or not _POSSESSIVE.search(word):
             continue
         phrase = _POSSESSIVE.sub("", " ".join(words[start:index]).rstrip(".,:;"))
         if re.search(r"(?:^|\s)(?:of|and|&)(?:\s|$)", phrase, re.IGNORECASE) and _fold(phrase) not in names:
@@ -980,10 +1002,9 @@ def _named_type(spec):
 
 
 def _is_complaint_or_summons(spec):
-    """The recognizer merged in pull request 37, unchanged, or the party-aware one. Either refuses."""
+    """A declared type or either title check can trigger the refusal."""
     title = spec.get("title") if isinstance(spec.get("title"), str) else ""
-    return (_folded_type(spec) in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE, _parties(spec))
-            or _opens_after_parties(title, _COMPLAINT_TITLE, _parties(spec)))
+    return _folded_type(spec) in ("complaint", "summons") or _title_opens_as(title, _COMPLAINT_TITLE, _parties(spec))
 
 
 # Written motions, Wis. Stat. s. 802.01(2)(d); see the module docstring. Nothing below reads a motion's
@@ -1005,8 +1026,7 @@ MOTION_NOTICE = ("The title is one supported motion title generated from the rev
 
 
 def _opens(spec, pattern):
-    return (_title_opens_as(spec["title"], pattern, _parties(spec))
-            or _opens_after_parties(spec["title"], pattern, _parties(spec)))
+    return _title_opens_as(spec["title"], pattern, _parties(spec))
 
 
 def _series(items):
@@ -1195,8 +1215,7 @@ def _signing_date(raw):
 def _declaration_blocks(spec, *, draft=False, quiet=False):
     """Closing blocks for an unsworn declaration, or None when the spec is another document."""
     title, typed, given = spec["title"], spec.get("document_type"), spec.get("declaration")
-    opens = (_title_opens_as(title, _DECLARATION_TITLE, _parties(spec))
-             or _opens_after_parties(title, _DECLARATION_TITLE, _parties(spec)))
+    opens = _opens(spec, _DECLARATION_TITLE)
     if typed != "declaration" and given is None and not opens:
         return None
     if typed is not None and typed != "declaration":
@@ -1668,7 +1687,7 @@ def main():
                     protected_info_reviewed=args.protected_info_reviewed))
         print("Created for review; source verification and rendered layout QA remain required.", file=sys.stderr)
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        ap.exit(2, _redact(f"build_filing: {exc}\n"))
+        ap.exit(2, f"build_filing: {_error_text(exc)}\n")
 
 
 if __name__ == "__main__":

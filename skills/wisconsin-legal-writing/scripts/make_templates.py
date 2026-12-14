@@ -16,7 +16,7 @@ import secrets
 import sys
 import tempfile
 
-from build_filing import _MaskedParser, _redact, build, load_spec
+from build_filing import _MaskedParser, _error_text, _redact, build, load_spec
 
 
 def _new_file_beside(target):
@@ -34,6 +34,11 @@ def _new_file_beside(target):
         except FileExistsError:
             continue
     raise FileExistsError(f"no unused temporary name beside {target.name}")
+
+
+def _write_document(output, document):
+    if output.write(document) != len(document):
+        raise OSError("incomplete write")
 
 
 def main():
@@ -62,7 +67,7 @@ def main():
                 build(load_spec(source), staged, draft=True)
                 built.append((target, staged.read_bytes()))
             except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError) as exc:
-                parser.exit(2, _redact(f"make_templates: {source.name}: {exc}\nmake_templates: nothing was written to {args.out_dir}\n"))
+                parser.exit(2, _redact(f"make_templates: {source.name}: {_error_text(exc)}\nmake_templates: nothing was written to {args.out_dir}\n"))
     written = []
     for target, document in built:
         ours = None  # the one file this run created for this target, if any
@@ -73,13 +78,13 @@ def main():
                 # file beside the target is never opened.
                 ours, output = _new_file_beside(target)
                 with output:
-                    output.write(document)
+                    _write_document(output, document)
                 os.replace(ours, target)
                 ours = None
             else:
                 with target.open("xb") as output:
                     ours = target  # it did not exist a moment ago
-                    output.write(document)
+                    _write_document(output, document)
                 ours = None
         except OSError as exc:
             left = ""
@@ -87,9 +92,9 @@ def main():
                 try:
                     ours.unlink()
                 except OSError as failure:
-                    left = f"make_templates: {ours.name} could not be removed ({failure}); it is an incomplete file\n"
+                    left = f"make_templates: {ours.name} could not be removed ({_error_text(failure)}); it is an incomplete file\n"
             done = ", ".join(written) or "none"
-            parser.exit(2, _redact(f"make_templates: could not write {target.name}: {exc}\n" + left
+            parser.exit(2, _redact(f"make_templates: could not write {target.name}: {_error_text(exc)}\n" + left
                                    + f"make_templates: written before this: {done}. The directory may now hold a mix of "
                                      "new and earlier files; run again when the cause is fixed.\n"))
         written.append(target.name)

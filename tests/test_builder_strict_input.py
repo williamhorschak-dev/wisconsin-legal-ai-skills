@@ -5,16 +5,20 @@ and say nothing about what any court requires.
 """
 
 import copy
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from docx import Document
@@ -1061,6 +1065,99 @@ class StrictInputTests(unittest.TestCase):
         for other, content in beside.items():
             self.kept(target / other, content)
         self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(names[:6] + list(beside)))
+
+
+    def test_the_document_word_inside_a_whole_caption_name_does_not_name_the_document(self):
+        for party, shorter in (("Motion Graphics LLC", "Motion"), ("Complaint Desk", "Desk"),
+                               ("Declaration Press", "Press"), ("Summons Works", "Works"),
+                               ("Ari's Motion Graphics", "Ari"), ("Pat's Complaint Desk", "Pat"),
+                               ("Ellis's Declaration Press", "Ellis"), ("Motion", "Elsewhere")):
+            with self.subTest(party=party):
+                title = f"{party}'s Notice"
+                self.assertIn("Smith requests fourteen days.", self.built(self.two_parties(party, shorter, title)))
+                self.refused(self.two_parties(party, shorter, f"{party}'s Complaint"), self.KINDS[0][1])
+        self.refused(self.two_parties("Motion Graphics LLC", "Eli", "Motion to Strike"), "802.01(2)(d)")
+        self.refused(self.two_parties("Ari's Motion Graphics", "Ari", "Ari's Motion to Compel"), "802.01(2)(d)")
+        self.refused(self.two_parties("Complaint Desk", "Desk", "Complaint"), self.KINDS[0][1])
+        self.refused(self.two_parties("Pat's Complaint Desk", "Pat", "COPY: Pat's Complaint Desk's Declaration"),
+                     "a declaration needs a declaration object")
+
+    def test_caption_names_and_status_colons_are_checked_together(self):
+        for label in ("COPY : ", "FILED:", "FOR REVIEW: ", "DRAFT: COPY: "):
+            with self.subTest(label=label):
+                self.refused(self.named_party("Harbor of Mist", label + "Harbor of Mist's Complaint"), self.KINDS[0][1])
+        for name, title in (("Stra\u00dfe and Lake", "COPY: STRASSE and Lake's Complaint"),
+                            ("Harbor of Mist", "COPY: Plaintiff Harbor of Mist's Complaint"),
+                            ("Bay and Sons", "COPY: Bay and Sons' Complaint"),
+                            ("Ivy's Bee's Press", "Ivy's Bee's Press's Complaint")):
+            with self.subTest(title=title):
+                self.refused(self.two_parties(name, "Ivy", title), self.KINDS[0][1])
+        for title in ("Brief Regarding Harbor of Mist's Complaint", "Exhibit A:Harbor of Mist's Complaint",
+                      "Reply: Harbor of Mist's Complaint", "Joint Harbor of Mist's Complaint"):
+            with self.subTest(reference=title):
+                self.assertIn("Smith requests fourteen days.", self.built(self.named_party("Harbor of Mist", title)))
+
+    def test_file_errors_mask_the_number_before_quoting_the_path(self):
+        for name in ("\t000-12-9876.json", "\n000-12-9876.json"):
+            with self.subTest(name=name):
+                result = self.run_script(SCRIPT, str(self.root / name), "-o", str(self.output))
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("9876", result.stderr + result.stdout)
+                self.assertIn(".json", result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def run_batch_here(self, target, *flags):
+        # Keep simulated write failures local to this call. Stage real documents as usual.
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]), mock.patch.dict(sys.modules), \
+                mock.patch.object(sys, "argv", [str(BATCH), "--out-dir", str(target), *flags]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            sys.modules.pop("build_filing", None)
+            try:
+                runpy.run_path(str(BATCH), run_name="__main__")
+            except SystemExit as exc:
+                return exc.code, stderr.getvalue()
+        return 0, stderr.getvalue()
+
+    def test_batch_retries_an_exclusive_name_collision_without_touching_that_file(self):
+        target = self.root / "out"
+        target.mkdir()
+        first = min(ASSETS.glob("*.json")).with_suffix(".docx").name
+        occupied = target / (first + ".0123456789abcdef.part")
+        occupied.write_bytes(b"Unrelated")
+        with mock.patch("secrets.token_hex", side_effect=["0123456789abcdef"] + ["abcdef0123456789"] * 11):
+            status, message = self.run_batch_here(target, "--overwrite")
+        self.assertEqual(status, 0, message)
+        self.kept(occupied, b"Unrelated")
+        self.assertEqual(len(list(target.glob("*.docx"))), 11)
+
+    def test_batch_checks_the_write_count_before_reporting_success(self):
+        real_open = Path.open
+        number = "000-12-9876"
+        first = min(ASSETS.glob("*.json")).with_suffix(".docx").name
+
+        def opening(path, mode="r", *args, **kwargs):
+            stream = real_open(path, mode, *args, **kwargs)
+            if path.parent == target and mode == "xb":
+                write = stream.write
+                stream.write = lambda data: write(data[:17])
+            return stream
+
+        for overwrite in (True, False):
+            with self.subTest(overwrite=overwrite):
+                target = self.root / f"{number} {overwrite}"
+                target.mkdir()
+                if overwrite:
+                    (target / first).write_bytes(b"Original")
+                with mock.patch.object(Path, "open", opening):
+                    status, message = self.run_batch_here(target, *(["--overwrite"] if overwrite else []))
+                self.assertEqual(status, 2, message)
+                self.assertIn(first, message)
+                self.assertIn("incomplete write", message)
+                self.assertNotIn("9876", message)
+                self.assertEqual(list(target.iterdir()), [target / first] if overwrite else [])
+                if overwrite:
+                    self.kept(target / first, b"Original")
 
 
 if __name__ == "__main__":

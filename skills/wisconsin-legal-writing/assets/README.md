@@ -6,16 +6,18 @@ no JSON spec: a letter takes no caption and an appellate brief needs a cover pag
 and the memo has its own layout. These three are maintained directly in Word/OOXML.
 For JSON-backed templates, edit the spec and build into a new directory with
 `python scripts/make_templates.py --out-dir <scratch-directory>`, then render and review
-before replacing bundled assets. Existing outputs need an explicit `--overwrite`. Every
-document is built aside first: if one spec is refused, the message names its file and nothing
-is written to the directory. Writing is then per file, not all or nothing. Each replacement is
-written to a new file of its own beside the target, under a name no other file has, and moved
-over the target, so a failed write leaves that target and every other file in the directory as
-they were; the message names the files already written, and the directory may then hold a mix
-of new and earlier files. If the file being written cannot be removed after a failure, the
-message names it. With `--overwrite` that is the run's own file, whose name ends in `.part`;
-without it, it is the new document itself. Either is incomplete: delete it before running
-again.
+before replacing bundled assets. Existing outputs need an explicit `--overwrite`. The builder
+stages every document first. If it refuses a spec, it names that file and writes nothing to
+the output directory. It then writes one document at a time and checks the byte count.
+With `--overwrite`, it creates a new file with a random name ending in `.part` beside the
+target and moves it into place only after the write and close succeed. A failed write
+leaves the previous target intact. Earlier successful writes stay in place. The error
+names those documents so you can identify a mixed set.
+
+If cleanup fails, the error also names the file left behind. Treat that file as incomplete.
+It is the new document itself for a fresh build or the temporary file for a replacement.
+Check the name before removing it. Both scripts print successful output paths unchanged
+on standard output. Avoid sensitive numbers in paths, especially when saving logs.
 
 | File | Use |
 |---|---|
@@ -84,10 +86,11 @@ builder refuses a spec whose declared type and layout disagree:
 - `"proposed_order": true` is refused with any other declared type, such as `"brief"`.
 - `"letter"` and `"appellate_brief"` are refused, because the builder prints a circuit court
   caption on everything it builds.
-- A listed name in another spelling is refused with the spelling to use. Only the letters and
-  digits are compared, so `"Motion"`, `"proposed order"`, `"appellate-brief"` with any dash,
-  `"proposed.order"` and `"ProposedOrder"` are all refused. A name written with letters of
-  another alphabet that only look the same is not caught.
+- The builder compares letters and digits after folding compatible forms such as fullwidth
+  letters. It requires the exact spelling of the listed names and `"declaration"`. It refuses
+  `"Motion"`, `"proposed order"`, `"appellate-brief"`, `"proposed.order"` and `"ProposedOrder"`.
+  The shorter alias `"order"` still needs the order flag. Look-alike letters from another
+  alphabet and accented letters can spell a different name to the builder.
 
 A signature supplied with a proposed order is not printed. If it is given it must still be an
 object with a known style and known keys; its contact fields are not required. Use
@@ -102,13 +105,15 @@ These checks run on the title. A `motion` or `declaration` object, or `document_
 `"motion"`, `"declaration"`, `"complaint"` or `"summons"`, brings the same checks whatever the
 title says.
 
-The words before the possessive are read as a name. A status word in front of the name does
-not end the reading: `CONFIDENTIAL: Plaintiff's Complaint` is recognised. A possessive inside
+The words before the possessive are read as a name. The builder recognises
+`CONFIDENTIAL: Plaintiff's Complaint`,
+`COPY : Plaintiff's Complaint`, `FILED:Plaintiff's Complaint` and `FOR REVIEW: Plaintiff's Complaint`.
+Only the comparison changes. The printed title keeps its spacing. A possessive inside
 the name is read through when the name opens the title or follows a colon, as in
 `Baker's Dozen LLC's Complaint`, `CONFIDENTIAL: Baker's Dozen LLC's Complaint` and
 `Plaintiff's Counsel's Motion to Withdraw`. After other words it is not: `Excerpts From Baker's
-Dozen LLC's Complaint` is not read as a complaint. A document word such as `Answer`, `Brief`,
-`Notice`, `of`, `to` or `and` ends the reading.
+Dozen LLC's Complaint` is not read as a complaint. Outside a matched name, a word such
+as `Answer`, `Brief`, `Notice`, `of`, `to` or `and` can end the check.
 
 Three things are decided by comparing the title with the caption, that is with the `name` and
 `designation` of `first_party` and `second_party`, ignoring letter case and commas and full
@@ -121,6 +126,8 @@ stops at the edges of words:
    followed: `Joint State of Anystate's Complaint` is not recognised even with that party in
    the caption. Where one party's name opens with another's, as with `Jordan Reed's Printing
    LLC` and `Jordan Reed`, the name the title spells out in full is the one that counts.
+   In `Motion Graphics LLC's Notice`, the word `Motion` belongs to the captioned party.
+   The builder still checks `Motion Graphics LLC's Motion to Compel` as a motion.
 2. A party in the caption followed by something that is not this kind of document owns some
    other document: `Defendant's Appendix Accompanying Plaintiff's Motion to Strike` is not a
    motion.
@@ -144,9 +151,9 @@ stops at the edges of words:
 | `Brief Regarding Acme Corp.'s Complaint` | Brief River LLC | Built |
 | `Brief River LLC's Complaint` | Brief River LLC | Refused as a complaint |
 
-"With a Plaintiff" means a caption whose party designations include Plaintiff. Under other
-designations, such as Petitioner and Respondent, `Plaintiff` names nobody in the caption: row 6
-is then a reference to an outsider and is refused as row 7 is.
+"With a Plaintiff" means a caption that names a party by that designation or name. If both
+designations and names omit `Plaintiff`, row 6 is a reference to an outsider and is refused
+as row 7 is.
 
 Two limits follow, and both are deliberate.
 
@@ -158,21 +165,21 @@ Two limits follow, and both are deliberate.
   for a complaint or a summons under any title.
 - **A reference is recognised reliably only in front of a party in the caption.** The listed
   words mark a reference there (row 6). In front of anyone else's name they do not (rows 7
-  and 8), because the builder cannot tell `Exhibit A: Acme Corp.` from a name such as
-  `Exhibit Works LLC`, and row 5 has to stay refused. The one exception is a name with a
-  possessive inside it, as in `Exhibit A: Baker's Dozen LLC's Complaint`, which is read as a
-  reference. A reference made in other words is treated as the document itself even for a
-  party in the caption (row 9).
+  and 8), because the builder cannot always tell `Exhibit A: Acme Corp.` from a name such as
+  `Exhibit Works LLC`. Some outside references still build, including
+  `Exhibit A: Baker's Dozen LLC's Complaint`. A reference made in other words can be treated
+  as the document itself even for a party in the caption (row 9).
 
 **What works for a reference title.** Open the title with one of the document words the
-builder knows: `Answer`, `Brief`, `Response`, `Reply`, `Opposition`, `Notice`, `Memorandum`,
+builder knows when it accurately describes the document. Examples include `Answer`, `Brief`,
+`Response`, `Reply`, `Opposition`, `Notice`, `Memorandum`,
 `Objection` or `Stipulation` (row 10). That holds when a party's own name opens with the same
 word (row 11), unless the title goes on to spell that party's whole name in the possessive
 before the document word, which makes it that party's document (row 12). `Exhibit` and the
 other listed words help only in front of a party in the caption.
 
-**What a draft build still refuses.** `--draft` turns one of these stops into a warning: a
-motion title with no `motion` object and no declared type that contradicts it. A draft still
+**What a draft build still refuses.** A draft motion with no `motion` object gets a warning
+if the type and order flag are consistent with a motion. A draft still
 stops for a declaration title with no `declaration` object, for a title that contradicts the
 declared `document_type` (a motion title under `"brief"`), and for a complaint or summons
 title.
