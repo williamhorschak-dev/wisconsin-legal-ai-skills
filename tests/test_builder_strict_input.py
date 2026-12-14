@@ -833,6 +833,15 @@ class StrictInputTests(unittest.TestCase):
         self.assertNotIn("6789", batch.stdout + batch.stderr)
         self.assertIn("--owerwrite", batch.stderr)
         self.assertFalse((self.root / "batch").exists())
+        numbered = self.root / "123-45-6789"
+        numbered.mkdir()
+        (numbered / "01-motion.docx").write_bytes(b"Synthetic original")
+        held = self.run_script(SCRIPT.with_name("make_templates.py"), "--out-dir", str(numbered))
+        self.assertEqual(held.returncode, 2)
+        self.assertNotIn("6789", held.stdout + held.stderr)
+        self.assertIn("refusing to overwrite", held.stderr)
+        self.assertEqual([path.name for path in numbered.iterdir()], ["01-motion.docx"])
+        self.assertEqual((numbered / "01-motion.docx").read_bytes(), b"Synthetic original")
         missing = self.run_script(SCRIPT, str(self.root / "123-45-6789.json"), "-o", str(self.output))
         self.assertEqual(missing.returncode, 2)
         self.assertNotIn("6789", missing.stdout + missing.stderr)
@@ -951,6 +960,85 @@ class StrictInputTests(unittest.TestCase):
         for other, content in beside.items():
             self.kept(target / other, content)
         self.kept(target / names[5], b"Synthetic original " + names[5].encode())
+
+    def failing_new_batch(self, blocked_index, how, *, deny_cleanup=False):
+        """Write eleven new files, failing one of them when it is opened or part way through its write."""
+        skill = self.skill_copy()
+        batch = skill / "scripts" / "make_templates.py"
+        fresh, target = self.root / "fresh", self.root / f"new-{blocked_index}-{how}-{deny_cleanup}"
+        if not fresh.exists():
+            self.assertEqual(self.run_script(batch, "--out-dir", str(fresh)).returncode, 0)
+        names = sorted(path.name for path in fresh.glob("*.docx"))
+        target.mkdir()
+        beside = {name + ".part": b"Unrelated file beside " + name.encode() for name in names}
+        for other, content in beside.items():
+            (target / other).write_bytes(content)
+        driver = self.root / "fail_new.py"
+        driver.write_text(
+            "import os, pathlib, runpy, sys\n"
+            "real_open, real_unlink = pathlib.Path.open, pathlib.Path.unlink\n"
+            "blocked, how, deny = sys.argv[1], sys.argv[2], sys.argv[3] == 'deny'\n"
+            "folder = os.path.normcase(os.path.abspath(sys.argv[4]))\n"
+            "class Partial:\n"
+            "    def __init__(self, handle):\n"
+            "        self.handle = handle\n"
+            "    def __enter__(self):\n"
+            "        return self\n"
+            "    def __exit__(self, *details):\n"
+            "        self.handle.close()\n"
+            "        return False\n"
+            "    def write(self, data):\n"
+            "        self.handle.write(data[:23])\n"
+            "        self.handle.flush()\n"
+            "        raise OSError(28, 'No space left on device (injected)')\n"
+            "def opening(self, mode='r', *a, **k):\n"
+            "    if self.name == blocked and 'x' in mode and os.path.normcase(os.path.abspath(str(self.parent))) == folder:\n"
+            "        if how == 'open':\n"
+            "            raise OSError(13, 'Permission denied (injected)')\n"
+            "        return Partial(real_open(self, mode, *a, **k))\n"
+            "    return real_open(self, mode, *a, **k)\n"
+            "def unlink(self, *a, **k):\n"
+            "    if deny:\n"
+            "        raise OSError(13, 'Permission denied (injected)')\n"
+            "    return real_unlink(self, *a, **k)\n"
+            "pathlib.Path.open, pathlib.Path.unlink = opening, unlink\n"
+            "script = sys.argv[5]\n"
+            "sys.path.insert(0, os.path.dirname(script))\n"
+            "sys.argv = [script] + sys.argv[6:]\n"
+            "runpy.run_path(script, run_name='__main__')\n", encoding="utf-8")
+        result = self.run_script(driver, names[blocked_index], how, "deny" if deny_cleanup else "allow", str(target), str(batch),
+                                 "--out-dir", str(target))
+        return result, names, fresh, target, beside
+
+    def test_a_failed_new_file_leaves_no_partial_document_and_every_other_file_alone(self):
+        for blocked_index in (0, 5, 10):
+            for how in ("open", "write"):
+                with self.subTest(blocked=blocked_index, how=how):
+                    result, names, fresh, target, beside = self.failing_new_batch(blocked_index, how)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertIn(f"could not write {names[blocked_index]}", result.stderr)
+                    self.assertNotIn("could not be removed", result.stderr)
+                    for position, name in enumerate(names):
+                        if position < blocked_index:
+                            self.assertEqual(self.word_parts(target / name), self.word_parts(fresh / name))
+                            self.assertIn(name, result.stderr)
+                        else:
+                            self.assertFalse((target / name).exists(), name)
+                    for other, content in beside.items():
+                        self.kept(target / other, content)
+                    self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(names[:blocked_index] + list(beside)))
+
+    def test_a_partial_new_file_that_cannot_be_removed_is_reported(self):
+        result, names, fresh, target, beside = self.failing_new_batch(5, "write", deny_cleanup=True)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((target / names[5]).stat().st_size, 23)
+        self.assertIn(f"{names[5]} could not be removed", result.stderr)
+        self.assertIn("incomplete file", result.stderr)
+        for other, content in beside.items():
+            self.kept(target / other, content)
+        self.assertEqual(sorted(path.name for path in target.iterdir()), sorted(names[:6] + list(beside)))
 
 
 if __name__ == "__main__":
